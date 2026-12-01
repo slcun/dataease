@@ -1,14 +1,13 @@
 package io.dataease.system.manage;
 
 import io.dataease.constant.BusiResourceEnum;
-import io.dataease.dao.auto.entity.DataVisualizationInfo;
 import io.dataease.constant.LogOT;
+import io.dataease.enterprise.spi.EnterpriseResourceCatalog;
 import io.dataease.exception.DEException;
 import io.dataease.log.manage.InternalLogManage;
 import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
 import io.dataease.utils.IDUtils;
-import io.dataease.visualization.dao.auto.mapper.DataVisualizationInfoRepository;
 import jakarta.annotation.Resource;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,10 +17,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /** 内部资源可见性配置接口，供简化授权页面使用。 */
 @RestController
@@ -29,7 +25,7 @@ import java.util.Map;
 public class InternalResourceAuthServer {
 
     @Resource
-    private DataVisualizationInfoRepository visualizationRepository;
+    private EnterpriseResourceCatalog resourceCatalog;
 
     @Resource
     private SysResourcePermissionRepository permissionRepository;
@@ -38,20 +34,8 @@ public class InternalResourceAuthServer {
     private InternalLogManage logManage;
 
     @GetMapping("/resources")
-    public List<Map<String, Object>> resources() {
-        List<Map<String, Object>> result = new ArrayList<>();
-        for (DataVisualizationInfo info : visualizationRepository.findAll()) {
-            if (Boolean.TRUE.equals(info.getDeleteFlag()) || info.getNodeType() == null
-                    || "folder".equalsIgnoreCase(info.getNodeType())) {
-                continue;
-            }
-            Map<String, Object> item = new HashMap<>();
-            item.put("id", String.valueOf(info.getId()));
-            item.put("name", info.getName());
-            item.put("type", info.getType());
-            result.add(item);
-        }
-        return result;
+    public List<EnterpriseResourceCatalog.Visualization> resources() {
+        return resourceCatalog.visualizations();
     }
 
     @GetMapping("/grants/{type}/{id}")

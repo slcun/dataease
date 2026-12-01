@@ -16,8 +16,7 @@ import io.dataease.api.dingtalk.vo.DingtalkInfoVO;
 import io.dataease.api.lark.vo.LarkGroupVO;
 import io.dataease.auth.vo.TokenVO;
 import io.dataease.exception.DEException;
-import io.dataease.system.dao.auto.entity.CoreSysSetting;
-import io.dataease.system.dao.auto.mapper.CoreSysSettingRepository;
+import io.dataease.enterprise.spi.EnterpriseSettings;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
 import io.dataease.system.dao.auto.entity.SysUser;
 import io.dataease.system.manage.InternalUserServer;
@@ -58,7 +57,7 @@ public class DingtalkLoginServer implements DingtalkApi {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Resource
-    private CoreSysSettingRepository settingRepository;
+    private EnterpriseSettings enterpriseSettings;
 
     @Resource
     private InternalUserServer userServer;
@@ -97,14 +96,11 @@ public class DingtalkLoginServer implements DingtalkApi {
                 || creator.getCallBack() == null) {
             DEException.throwException("钉钉配置不完整");
         }
-        String stored = settingRepository.findByPkey(SETTINGS_KEY).map(CoreSysSetting::getPval).orElse(null);
+        String stored = enterpriseSettings.find(SETTINGS_KEY).orElse(null);
         JsonNode requested = objectMapper.valueToTree(creator);
         String resolved = stored == null ? requested.toString()
                 : ConfigurationCredentials.restore(requested.toString(), stored);
-        CoreSysSetting setting = settingRepository.findByPkey(SETTINGS_KEY)
-                .orElseGet(() -> new CoreSysSetting(IDUtils.snowID(), SETTINGS_KEY, resolved, "json", 0));
-        setting.setPval(resolved);
-        settingRepository.save(setting);
+        enterpriseSettings.saveJson(SETTINGS_KEY, resolved);
     }
 
     @Override
@@ -199,12 +195,12 @@ public class DingtalkLoginServer implements DingtalkApi {
     }
 
     private DingtalkSettingCreator rawSettings() {
-        Optional<CoreSysSetting> stored = settingRepository.findByPkey(SETTINGS_KEY);
+        Optional<String> stored = enterpriseSettings.find(SETTINGS_KEY);
         if (stored.isEmpty()) {
             return new DingtalkSettingCreator();
         }
         try {
-            return objectMapper.readValue(stored.get().getPval(), DingtalkSettingCreator.class);
+            return objectMapper.readValue(stored.get(), DingtalkSettingCreator.class);
         } catch (Exception e) {
             return new DingtalkSettingCreator();
         }
