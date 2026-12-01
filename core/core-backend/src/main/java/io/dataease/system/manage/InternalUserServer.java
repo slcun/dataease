@@ -1,0 +1,395 @@
+package io.dataease.system.manage;
+
+import io.dataease.api.permissions.role.dto.UserRequest;
+import io.dataease.api.permissions.user.bo.UserOrgItem;
+import io.dataease.api.permissions.user.dto.EnableSwitchRequest;
+import io.dataease.api.permissions.user.dto.LangSwitchRequest;
+import io.dataease.api.permissions.user.dto.ModifyPwdRequest;
+import io.dataease.api.permissions.user.dto.UserCreator;
+import io.dataease.api.permissions.user.dto.UserEditor;
+import io.dataease.api.permissions.user.dto.UserGridRequest;
+import io.dataease.api.permissions.user.vo.CurIpVO;
+import io.dataease.api.permissions.user.vo.CurUserVO;
+import io.dataease.api.permissions.user.vo.UserFormVO;
+import io.dataease.api.permissions.user.vo.UserGridRoleItem;
+import io.dataease.api.permissions.user.vo.UserGridVO;
+import io.dataease.api.permissions.user.vo.UserItemVO;
+import io.dataease.api.permissions.user.vo.UserOptionVO;
+import io.dataease.constant.LogOT;
+import io.dataease.exception.DEException;
+import io.dataease.i18n.LanguageUtils;
+import io.dataease.log.manage.InternalLogManage;
+import io.dataease.login.InternalPasswordUtils;
+import io.dataease.permission.util.V3UserUtil;
+import io.dataease.result.PageResult;
+import io.dataease.system.dao.auto.entity.SysUser;
+import io.dataease.system.dao.auto.mapper.SysUserRepository;
+import io.dataease.utils.CacheUtils;
+import io.dataease.utils.IDUtils;
+import io.dataease.utils.IPUtils;
+import jakarta.annotation.Resource;
+import org.springframework.core.env.Environment;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import static io.dataease.constant.CacheConstant.UserCacheConstant.USER_COMMUNITY_LANGUAGE;
+
+/** 内部用户管理，注册为 userServer 后社区替补用户接口自动失效。 */
+@RestController("userServer")
+@RequestMapping("/user")
+public class InternalUserServer {
+
+    @Resource
+    private SysUserRepository userRepository;
+
+    @Resource
+    private Environment environment;
+
+    @Resource
+    private InternalLogManage logManage;
+
+    @GetMapping("/info")
+    public CurUserVO info() {
+        SysUser user = currentUser();
+        CurUserVO vo = new CurUserVO();
+        vo.setId(user.getId());
+        vo.setName(user.getName());
+        vo.setOid(user.getOid());
+        vo.setLanguage(language(user));
+        return vo;
+    }
+
+    @GetMapping("/personInfo")
+    public UserFormVO personInfo() {
+        SysUser user = currentUser();
+        UserFormVO vo = form(user);
+        vo.setIp(IPUtils.get());
+        vo.setModel("internal");
+        return vo;
+    }
+
+    @GetMapping("/ipInfo")
+    public CurIpVO ipInfo() {
+        SysUser user = currentUser();
+        CurIpVO vo = new CurIpVO();
+        vo.setAccount(user.getAccount());
+        vo.setName(user.getName());
+        vo.setIp(IPUtils.get());
+        return vo;
+    }
+
+    @PostMapping("/switchLanguage")
+    public void switchLanguage(@RequestBody LangSwitchRequest request) {
+        String lang = LanguageUtils.requireSupported(request == null ? null : request.getLang());
+        CacheUtils.put(USER_COMMUNITY_LANGUAGE, String.valueOf(currentUser().getId()), lang);
+    }
+
+    @PostMapping("/pager/{goPage}/{pageSize}")
+    public PageResult<UserGridVO> pager(@PathVariable int goPage, @PathVariable int pageSize,
+                                        @RequestBody UserGridRequest request) {
+        String keyword = request == null ? null : request.getKeyword();
+        List<UserGridVO> all = userRepository.findAllByDeleteFlagFalse().stream()
+                .filter(user -> keyword == null || keyword.isBlank()
+                        || (user.getName() != null && user.getName().contains(keyword))
+                        || (user.getAccount() != null && user.getAccount().contains(keyword)))
+                .sorted((a, b) -> Long.compare(b.getCreateTime() == null ? 0 : b.getCreateTime(),
+                        a.getCreateTime() == null ? 0 : a.getCreateTime()))
+                .map(this::grid)
+                .collect(Collectors.toList());
+        int from = Math.max(0, (goPage - 1) * pageSize);
+        List<UserGridVO> page = from >= all.size() ? Collections.emptyList()
+                : all.subList(from, Math.min(from + pageSize, all.size()));
+        return new PageResult<>(new ArrayList<>(page), (long) all.size(), PageRequest.of(Math.max(0, goPage - 1), pageSize));
+    }
+
+    @PostMapping("/mumberPager/{goPage}/{pageSize}")
+    public PageResult<UserGridVO> memberPager(@PathVariable int goPage, @PathVariable int pageSize,
+                                              @RequestBody UserGridRequest request) {
+        return pager(goPage, pageSize, request);
+    }
+
+    @GetMapping("/queryById/{id}")
+    public UserFormVO queryById(@PathVariable Long id) {
+        return form(findUser(id));
+    }
+
+    @PostMapping("/create")
+    public String create(@RequestBody UserCreator creator) {
+        if (creator == null || creator.getAccount() == null || creator.getAccount().isBlank()) {
+            DEException.throwException("账号不能为空");
+        }
+        if (userRepository.findByAccountAndDeleteFlagFalse(creator.getAccount()).isPresent()) {
+            DEException.throwException("账号已存在");
+        }
+        SysUser user = newUser(creator.getAccount(), creator.getName());
+        user.setEmail(creator.getEmail());
+        user.setPhonePrefix(creator.getPhonePrefix());
+        user.setPhone(creator.getPhone());
+        user.setEnable(creator.getEnable() == null || creator.getEnable());
+        userRepository.save(user);
+        logManage.record(LogOT.CREATE, "创建用户: " + creator.getAccount());
+        return String.valueOf(user.getId());
+    }
+
+    @PostMapping("/edit")
+    public void edit(@RequestBody UserEditor editor) {
+        SysUser user = userRepository.findById(editor.getId())
+                .orElseThrow(() -> DEException.getException("用户不存在"));
+        if (editor.getName() != null) user.setName(editor.getName());
+        if (editor.getEmail() != null) user.setEmail(editor.getEmail());
+        if (editor.getPhonePrefix() != null) user.setPhonePrefix(editor.getPhonePrefix());
+        if (editor.getPhone() != null) user.setPhone(editor.getPhone());
+        if (editor.getEnable() != null) user.setEnable(editor.getEnable());
+        user.setUpdateTime(System.currentTimeMillis());
+        userRepository.save(user);
+        logManage.record(LogOT.MODIFY, "编辑用户: " + user.getAccount());
+    }
+
+    @PostMapping("/personEdit")
+    public void personEdit(@RequestBody UserEditor editor) {
+        SysUser user = currentUser();
+        if (editor.getName() != null) user.setName(editor.getName());
+        if (editor.getEmail() != null) user.setEmail(editor.getEmail());
+        if (editor.getPhone() != null) user.setPhone(editor.getPhone());
+        user.setUpdateTime(System.currentTimeMillis());
+        userRepository.save(user);
+    }
+
+    @PostMapping("/delete/{id}")
+    public void delete(@PathVariable Long id) {
+        SysUser user = userRepository.findById(id).orElseThrow(() -> DEException.getException("用户不存在"));
+        user.setDeleteFlag(true);
+        userRepository.save(user);
+        logManage.record(LogOT.DELETE, "删除用户: " + user.getAccount());
+    }
+
+    @PostMapping("/batchDel")
+    public void batchDel(@RequestBody List<Long> ids) {
+        if (ids == null) return;
+        ids.forEach(this::delete);
+    }
+
+    @PostMapping("/enable")
+    public void enable(@RequestBody EnableSwitchRequest request) {
+        SysUser user = userRepository.findById(request.getId())
+                .orElseThrow(() -> DEException.getException("用户不存在"));
+        user.setEnable(request.getEnable());
+        userRepository.save(user);
+    }
+
+    @PostMapping("/role/option")
+    public List<UserItemVO> optionForRole(@RequestBody UserRequest request) {
+        return userRepository.findAllByDeleteFlagFalse().stream().map(this::item).collect(Collectors.toList());
+    }
+
+    @PostMapping("/role/selected/{goPage}/{pageSize}")
+    public PageResult<UserItemVO> selectedForRole(@PathVariable int goPage, @PathVariable int pageSize,
+                                                  @RequestBody UserRequest request) {
+        List<UserItemVO> all = userRepository.findAllByDeleteFlagFalse().stream()
+                .map(this::item).collect(Collectors.toList());
+        int from = Math.max(0, (goPage - 1) * pageSize);
+        List<UserItemVO> page = from >= all.size() ? Collections.emptyList()
+                : all.subList(from, Math.min(from + pageSize, all.size()));
+        return new PageResult<>(new ArrayList<>(page), (long) all.size(),
+                PageRequest.of(Math.max(0, goPage - 1), pageSize));
+    }
+
+    @GetMapping("/query")
+    public List<UserOptionVO> query() {
+        return options();
+    }
+
+    @GetMapping("/byCurOrg")
+    public List<UserOptionVO> byCurOrg() {
+        return options();
+    }
+
+    @GetMapping("/queryByAccount/{account}")
+    public CurUserVO queryByAccount(@PathVariable String account) {
+        SysUser user = userRepository.findByAccountAndDeleteFlagFalse(account)
+                .orElseThrow(() -> DEException.getException("用户不存在"));
+        CurUserVO vo = new CurUserVO();
+        vo.setId(user.getId());
+        vo.setName(user.getName());
+        vo.setOid(user.getOid());
+        vo.setLanguage(language(user));
+        return vo;
+    }
+
+    @GetMapping("/defaultPwd")
+    public String defaultPwd() {
+        return defaultPassword();
+    }
+
+    @PostMapping("/resetPwd/{id}")
+    public void resetPwd(@PathVariable Long id) {
+        SysUser user = userRepository.findById(id).orElseThrow(() -> DEException.getException("用户不存在"));
+        user.setPwdHash(InternalPasswordUtils.hash(defaultPassword()));
+        userRepository.save(user);
+    }
+
+    @PostMapping("/unlock/{id}")
+    public void unlock(@PathVariable Long id) {
+        // 内部实现暂不做失败锁定。
+    }
+
+    @PostMapping("/modifyPwd")
+    public void modifyPwd(@RequestBody ModifyPwdRequest request) {
+        SysUser user = currentUser();
+        user.setPwdHash(InternalPasswordUtils.hash(request.getNewPwd()));
+        userRepository.save(user);
+    }
+
+    @PostMapping("/switch/{id}")
+    public void switchOrg(@PathVariable Long id) {
+        // 内部版本只有一个默认组织。
+    }
+
+    @PostMapping("/excelTemplate")
+    public void excelTemplate() {
+        DEException.throwException("内部版本暂不支持批量导入模板");
+    }
+
+    @PostMapping("/batchImport")
+    public io.dataease.api.permissions.user.vo.UserImportVO batchImport(
+            org.springframework.web.multipart.MultipartFile file) {
+        DEException.throwException("内部版本暂不支持批量导入");
+        return null;
+    }
+
+    @GetMapping("/errorRecord/{key}")
+    public void errorRecord(@PathVariable String key) {
+        DEException.throwException("内部版本暂无导入失败记录");
+    }
+
+    @GetMapping("/clearErrorRecord/{key}")
+    public void clearErrorRecord(@PathVariable String key) {
+        // 无导入记录可清理。
+    }
+
+    @GetMapping("/bindStatus")
+    public List<Integer> bindStatus() {
+        return Collections.singletonList(5);
+    }
+
+    @PostMapping("/unBind/{origin}")
+    public void unBind(@PathVariable Integer origin) {
+        SysUser user = currentUser();
+        user.setDingtalkUserid(null);
+        userRepository.save(user);
+    }
+
+    public SysUser newUser(String account, String name) {
+        SysUser user = new SysUser();
+        user.setId(IDUtils.snowID());
+        user.setAccount(account);
+        user.setName(name == null ? account : name);
+        user.setPwdHash(InternalPasswordUtils.hash(defaultPassword()));
+        user.setEnable(true);
+        user.setOid(1L);
+        user.setLanguage("zh-CN");
+        user.setCreateBy(V3UserUtil.getUid());
+        user.setCreateTime(System.currentTimeMillis());
+        user.setDeleteFlag(false);
+        return user;
+    }
+
+    public String defaultPassword() {
+        String pwd = environment.getProperty("internal.default-pwd");
+        return pwd == null || pwd.isBlank() ? "DataEase@2026" : pwd;
+    }
+
+    private SysUser currentUser() {
+        Long uid = V3UserUtil.getUid();
+        if (uid == null) {
+            DEException.throwException("登录状态已失效");
+        }
+        return findUser(uid);
+    }
+
+    /** 兼容升级前 uid=1 的旧 token/旧数据，映射到当前 admin 用户。 */
+    private SysUser findUser(Long id) {
+        if (id == null) {
+            DEException.throwException("登录状态已失效");
+        }
+        SysUser user = userRepository.findById(id).filter(u -> !Boolean.TRUE.equals(u.getDeleteFlag())).orElse(null);
+        if (user == null && id == 1L) {
+            user = userRepository.findByAccountAndDeleteFlagFalse("admin").orElse(null);
+        }
+        if (user == null) {
+            DEException.throwException("用户不存在");
+        }
+        return user;
+    }
+
+    private String language(SysUser user) {
+        Object cached = CacheUtils.get(USER_COMMUNITY_LANGUAGE, String.valueOf(user.getId()));
+        return cached == null || cached.toString().isBlank()
+                ? (user.getLanguage() == null ? "zh-CN" : user.getLanguage()) : cached.toString();
+    }
+
+    private UserFormVO form(SysUser user) {
+        UserFormVO vo = new UserFormVO();
+        vo.setId(user.getId());
+        vo.setAccount(user.getAccount());
+        vo.setName(user.getName());
+        vo.setEmail(user.getEmail());
+        vo.setPhone(user.getPhone());
+        vo.setPhonePrefix(user.getPhonePrefix());
+        vo.setEnable(user.getEnable());
+        vo.setDefaultOid(user.getOid());
+        vo.setOrgName("默认组织");
+        vo.setRoleIds(Collections.emptyList());
+        return vo;
+    }
+
+    private UserGridVO grid(SysUser user) {
+        UserGridVO vo = new UserGridVO();
+        vo.setId(user.getId());
+        vo.setAccount(user.getAccount());
+        vo.setName(user.getName());
+        vo.setEmail(user.getEmail());
+        vo.setPhone(user.getPhone());
+        vo.setPhonePrefix(user.getPhonePrefix());
+        vo.setEnable(user.getEnable());
+        vo.setCreateTime(user.getCreateTime());
+        vo.setOrigin(0);
+        vo.setLocked(false);
+        UserOrgItem org = new UserOrgItem();
+        org.setId(user.getOid());
+        org.setName("默认组织");
+        vo.setOrgItem(org);
+        vo.setRoleItems(Collections.emptyList());
+        return vo;
+    }
+
+    private UserItemVO item(SysUser user) {
+        UserItemVO vo = new UserItemVO();
+        vo.setId(user.getId());
+        vo.setAccount(user.getAccount());
+        vo.setName(user.getName());
+        vo.setEmail(user.getEmail());
+        vo.setEnable(user.getEnable());
+        return vo;
+    }
+
+    private List<UserOptionVO> options() {
+        return userRepository.findAllByDeleteFlagFalse().stream().map(user -> {
+            UserOptionVO vo = new UserOptionVO();
+            vo.setId(user.getId());
+            vo.setName(user.getName());
+            vo.setAccount(user.getAccount());
+            return vo;
+        }).collect(Collectors.toList());
+    }
+}

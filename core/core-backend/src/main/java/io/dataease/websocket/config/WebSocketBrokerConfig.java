@@ -1,5 +1,6 @@
 package io.dataease.websocket.config;
 
+import io.dataease.login.InternalAuthConfig;
 import io.dataease.websocket.WebSocketAuthService;
 import io.dataease.websocket.auth.CommunityWebSocketAuthService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -19,7 +20,7 @@ public class WebSocketBrokerConfig {
 
     @Bean
     @ConditionalOnMissingBean(WebSocketAuthService.class)
-    public WebSocketAuthService webSocketAuthService() {
-        return new CommunityWebSocketAuthService();
+    public WebSocketAuthService webSocketAuthService(InternalAuthConfig authConfig) {
+        return new CommunityWebSocketAuthService(authConfig);
     }
 }
