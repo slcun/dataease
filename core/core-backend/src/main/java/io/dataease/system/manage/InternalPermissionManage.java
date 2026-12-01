@@ -1,8 +1,6 @@
 package io.dataease.system.manage;
 
-import io.dataease.ai.security.identity.AiDeploymentMode;
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
-import io.dataease.license.manage.F2CLicManage;
 import io.dataease.permission.util.V3UserUtil;
 import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.entity.SysUserRole;
@@ -10,8 +8,7 @@ import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import jakarta.annotation.Resource;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -32,13 +29,11 @@ public class InternalPermissionManage {
     private SysUserRepository userRepository;
     @Resource
     private InternalAiAuthorization internalAiAuthorization;
-    @Resource
-    private AiDeploymentMode deploymentMode;
-    @Autowired
-    private ObjectProvider<F2CLicManage> licenseManagers;
+    @Value("${dataease.internal.dataset-permissions-enabled:false}")
+    private boolean internalDatasetPermissionsEnabled;
 
     public boolean usesInternalDatasetPermissions() {
-        return licenseManagers.getIfAvailable() == null && deploymentMode.substitute();
+        return internalDatasetPermissionsEnabled;
     }
 
     public boolean isActiveUser(Long uid) {
