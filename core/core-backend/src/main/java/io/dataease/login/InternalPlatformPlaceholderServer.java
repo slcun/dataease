@@ -1,15 +1,19 @@
 package io.dataease.login;
 
+import io.dataease.api.lark.api.LarkApi;
+import io.dataease.api.lark.api.LarksuiteApi;
 import io.dataease.api.lark.dto.LarkEnableEditor;
 import io.dataease.api.lark.dto.LarkSettingCreator;
 import io.dataease.api.lark.dto.LarkTokenRequest;
 import io.dataease.api.lark.vo.LarkGroupVO;
 import io.dataease.api.lark.vo.LarkInfoVO;
+import io.dataease.api.wecom.api.WecomApi;
 import io.dataease.api.wecom.dto.WecomCreator;
 import io.dataease.api.wecom.dto.WecomEnableEditor;
 import io.dataease.api.wecom.dto.WecomTokenRequest;
 import io.dataease.api.wecom.vo.WecomInfoVO;
 import io.dataease.exception.DEException;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -17,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** 平台对接页会同时加载飞书/企微卡片，这里提供最小占位实现，避免页面报 70002。 */
 @RestController
+@ConditionalOnMissingBean({LarkApi.class, LarksuiteApi.class, WecomApi.class})
 public class InternalPlatformPlaceholderServer {
 
     @GetMapping({"/lark/info", "/lark/qrinfo", "/larksuite/info", "/larksuite/qrinfo"})

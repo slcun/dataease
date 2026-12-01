@@ -4,6 +4,7 @@ import io.dataease.ai.support.AiErrors;
 
 import io.dataease.api.permissions.auth.api.InteractiveAuthApi;
 import io.dataease.permission.util.V3UserUtil;
+import io.dataease.system.manage.InternalAiAuthorization;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import java.util.Objects;
@@ -13,9 +14,16 @@ import java.util.function.Supplier;
 public class AiAccess {
     public record Identity(Long actor, Long organization, Long proxy, AiDeploymentMode.State deployment) { }
     private final ObjectProvider<InteractiveAuthApi> authorization;
+    private final ObjectProvider<InternalAiAuthorization> internalAuthorization;
     private final AiDeploymentMode deployment;
     private final ThreadLocal<Identity> verifiedUsage = new ThreadLocal<>();
-    public AiAccess(ObjectProvider<InteractiveAuthApi> authorization, AiDeploymentMode deployment) { this.authorization = authorization; this.deployment = deployment; }
+    public AiAccess(ObjectProvider<InteractiveAuthApi> authorization,
+                    ObjectProvider<InternalAiAuthorization> internalAuthorization,
+                    AiDeploymentMode deployment) {
+        this.authorization = authorization;
+        this.internalAuthorization = internalAuthorization;
+        this.deployment = deployment;
+    }
     public AiDeploymentMode.State mode() { return deployment.current(); }
     public <T> T inDeploymentScope(Identity owner, Supplier<T> operation) {
         return deployment.inScope(owner.deployment(), operation);
@@ -66,6 +74,8 @@ public class AiAccess {
             if (api != null) {
                 try { if (!Boolean.TRUE.equals(api.checkAiCommunityAllowed(identity.actor()))) throw AiErrors.error("forbidden"); }
                 catch (RuntimeException failure) { throw AiErrors.error("forbidden"); }
+            } else if (internalAdmin(identity.actor())) {
+                return;
             } else if (!deployment.substitute() || !Objects.equals(identity.actor(), 1L)) throw AiErrors.error("forbidden");
             return;
         }
@@ -79,7 +89,9 @@ public class AiAccess {
     public void audit(Identity identity, Long targetOrganization) {
         verify(identity, false);
         if (!identity.deployment().organizations()) {
-            if (!Objects.equals(identity.actor(), 1L) || identity.organization() != null || identity.proxy() != null || targetOrganization != null)
+            if (identity.organization() != null || identity.proxy() != null || targetOrganization != null)
+                throw AiErrors.error("forbidden");
+            if (!internalAdmin(identity.actor()) && !Objects.equals(identity.actor(), 1L))
                 throw AiErrors.error("forbidden");
             return;
         }
@@ -102,4 +114,10 @@ public class AiAccess {
     }
     public static String binding(Identity identity) { return identity.actor() + ":" + identity.organization() + ":" + identity.proxy() + ":" + identity.deployment().mode() + ":" + identity.deployment().revision(); }
     public void configuration() { configurationIdentity(); }
+
+    /** 仅社区模式使用的内部管理员判定；许可模式不经过此路径。 */
+    private boolean internalAdmin(Long actorId) {
+        InternalAiAuthorization internal = internalAuthorization.getIfAvailable();
+        return internal != null && internal.isAdmin(actorId);
+    }
 }
