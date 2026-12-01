@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
+import org.apache.commons.lang3.StringUtils;
 
 /** 第三方登录换取会话 token，路径与前端 login.ts 中的 platformLoginApi 保持一致。 */
 @RestController
@@ -40,17 +41,38 @@ public class InternalPlatformLoginServer {
             DEException.throwException("不支持的第三方登录来源");
         }
         verifier.verifyAndConsume(exchangeToken, origin);
-        String userid = verifier.subject(exchangeToken);
+        var profile = verifier.profile(exchangeToken);
+        String userid = profile.userid();
         SysUser user = userRepository.findByDingtalkUseridAndDeleteFlagFalse(userid).orElse(null);
-        if (user == null) {
+        boolean created = user == null;
+        if (created) {
             user = userServer.newUser("dingtalk_" + userid, userid);
             user.setDingtalkUserid(userid);
-            userRepository.save(user);
         }
         if (!Boolean.TRUE.equals(user.getEnable()) || Boolean.TRUE.equals(user.getDeleteFlag())) {
             DEException.throwException("账号已禁用");
         }
+        boolean updated = fillProfile(user, profile);
+        if (created || updated) userRepository.save(user);
         logManage.record(LogOT.LOGIN, "钉钉登录: " + userid);
         return loginServer.token(user.getId());
+    }
+
+    private boolean fillProfile(SysUser user, DingtalkLoginServer.DingtalkProfile profile) {
+        boolean updated = false;
+        if ((StringUtils.isBlank(user.getName()) || profile.userid().equals(user.getName()))
+                && StringUtils.isNotBlank(profile.name())) {
+            user.setName(profile.name());
+            updated = true;
+        }
+        if (StringUtils.isBlank(user.getPhone()) && StringUtils.isNotBlank(profile.phone())) {
+            user.setPhone(profile.phone());
+            updated = true;
+        }
+        if (StringUtils.isBlank(user.getEmail()) && StringUtils.isNotBlank(profile.email())) {
+            user.setEmail(profile.email());
+            updated = true;
+        }
+        return updated;
     }
 }

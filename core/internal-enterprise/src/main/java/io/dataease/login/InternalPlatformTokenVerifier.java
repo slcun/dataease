@@ -53,8 +53,11 @@ public class InternalPlatformTokenVerifier implements PlatformTokenVerifier {
         }
     }
 
-    public String subject(String token) {
-        return JWT.decode(token).getClaim("sub").asString();
+    DingtalkLoginServer.DingtalkProfile profile(String token) {
+        DecodedJWT jwt = JWT.decode(token);
+        return new DingtalkLoginServer.DingtalkProfile(jwt.getSubject(),
+                jwt.getClaim("profile_name").asString(), jwt.getClaim("profile_phone").asString(),
+                jwt.getClaim("profile_email").asString());
     }
 
     private void cleanup() {

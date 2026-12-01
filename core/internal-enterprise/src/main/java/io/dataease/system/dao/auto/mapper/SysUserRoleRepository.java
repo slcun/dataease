@@ -10,6 +10,10 @@ public interface SysUserRoleRepository extends JpaRepository<SysUserRole, Long>,
 
     List<SysUserRole> findByUserId(Long userId);
 
+    List<SysUserRole> findByUserIdIn(List<Long> userIds);
+
+    List<SysUserRole> findByRoleId(Long roleId);
+
     void deleteByUserId(Long userId);
 
     void deleteByRoleId(Long roleId);

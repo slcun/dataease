@@ -25,6 +25,9 @@ import java.util.List;
 public class InternalResourceAuthServer {
 
     @Resource
+    private InternalManagementAccess managementAccess;
+
+    @Resource
     private EnterpriseResourceCatalog resourceCatalog;
 
     @Resource
@@ -35,11 +38,13 @@ public class InternalResourceAuthServer {
 
     @GetMapping("/resources")
     public List<EnterpriseResourceCatalog.Visualization> resources() {
+        managementAccess.requireAdministrator();
         return resourceCatalog.visualizations();
     }
 
     @GetMapping("/grants/{type}/{id}")
     public List<String> grants(@PathVariable String type, @PathVariable Long id) {
+        managementAccess.requireAdministrator();
         return permissionRepository.findByResourceIdAndResourceType(id, flag(type)).stream()
                 .map(grant -> String.valueOf(grant.getRoleId())).toList();
     }
@@ -47,6 +52,7 @@ public class InternalResourceAuthServer {
     @PostMapping("/grants/{type}/{id}")
     @Transactional
     public void save(@PathVariable String type, @PathVariable Long id, @RequestBody List<Long> roleIds) {
+        managementAccess.requireAdministrator();
         int resourceType = flag(type);
         permissionRepository.deleteByResourceIdAndResourceType(id, resourceType);
         if (roleIds == null) return;

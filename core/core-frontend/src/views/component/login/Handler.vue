@@ -13,6 +13,9 @@
   }}</el-divider>
   <el-form-item v-if="anyEnable" class="other-login-item">
     <div class="login-list">
+      <el-button v-if="loginCategory.dingtalk" @click="loginWithDingtalk">
+        {{ t('login.dingtalk_login') }}
+      </el-button>
       <QrcodeLdap
         v-if="loginCategory.qrcode || loginCategory.ldap"
         ref="qrcodeLdapHandler"
@@ -50,6 +53,11 @@ import request from '@/config/axios'
 import { useCache } from '@/hooks/web/useCache'
 import router from '@/router'
 import { platformLoginApi, platformTokenApi, loginCategoryApi } from '@/api/login'
+import {
+  consumeDingtalkOAuthState,
+  dingtalkAuthorizationUrl,
+  isDingtalkOAuth
+} from './dingtalkOAuth'
 import type { MfaData } from '@/api/login'
 import { useUserStoreWithOut } from '@/store/modules/user'
 import { getQueryString, isLarkPlatform, isPlatformClient, checkPlatform } from '@/utils/utils'
@@ -288,12 +296,21 @@ const larksuiteToken = async () => {
   return res.data
 }
 
+const loginWithDingtalk = async () => {
+  const { data } = await request.get({ url: '/dingtalk/qrinfo' })
+  if (data?.enable && data?.valid && data?.appKey && data?.callBack) {
+    window.location.assign(dingtalkAuthorizationUrl(data.appKey, data.callBack))
+  }
+}
+
 const dingtalkToken = async () => {
-  const code = getQueryString('code')
   const state = getQueryString('state')
+  const oauth = isDingtalkOAuth(state)
+  const code = (oauth && getQueryString('authCode')) || getQueryString('code')
   if (!code || !state) {
     return null
   }
+  if (oauth && !consumeDingtalkOAuthState(state)) return null
   const res = await platformTokenApi(5, { code, state })
   userStore.setToken(res.data)
   return res.data
@@ -356,8 +373,7 @@ onMounted(() => {
     } else if (window.location.pathname.includes('/oidcbi/')) {
       platformLogin(2)
     } else if (state?.includes('dingtalk')) {
-      await dingtalkToken()
-      platformLogin(5)
+      if (await dingtalkToken()) platformLogin(5)
     } else if (state?.includes('larksuite')) {
       await larksuiteToken()
       platformLogin(7)

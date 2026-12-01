@@ -12,14 +12,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class InternalAiAuthorization {
 
-    private static final long ADMIN_ROLE_ID = 1L;
-
     @Resource
     private SysUserRoleRepository userRoleRepository;
 
     public boolean isAdmin(Long actorId) {
         if (actorId == null) return false;
         return userRoleRepository.findByUserId(actorId).stream()
-                .anyMatch(link -> link.getRoleId() != null && link.getRoleId() == ADMIN_ROLE_ID);
+                .anyMatch(link -> link.getRoleId() != null && link.getRoleId() == InternalBuiltInRoles.ADMINISTRATOR);
     }
 }

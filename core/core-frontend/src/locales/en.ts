@@ -1166,6 +1166,7 @@ export default {
     ldap_login: 'LDAP Login',
     account_login: 'Account Login',
     other_login: 'Other login methods',
+    dingtalk_login: 'Sign in with DingTalk',
     pwd_invalid_error:
       'The password has expired. Please contact the administrator to modify or reset it',
     pwd_exp_tips:

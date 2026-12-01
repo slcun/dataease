@@ -36,6 +36,9 @@ import java.util.stream.Collectors;
 public class InternalRoleServer {
 
     @Resource
+    private InternalManagementAccess managementAccess;
+
+    @Resource
     private InternalPermissionRepository roleRepository;
 
     @Resource
@@ -54,14 +57,16 @@ public class InternalRoleServer {
             vo.setId(role.getId());
             vo.setName(role.getName());
             vo.setTypeCode(role.getTypeCode() == null ? 0 : role.getTypeCode());
-            vo.setRoot(false);
-            vo.setReadonly(false);
+            boolean builtIn = InternalBuiltInRoles.contains(role.getId());
+            vo.setRoot(builtIn);
+            vo.setReadonly(builtIn);
             return vo;
         }).collect(Collectors.toList());
     }
 
     @PostMapping("/create")
     public void create(@RequestBody RoleCreator creator) {
+        managementAccess.requireAdministrator();
         if (creator == null || creator.getName() == null || creator.getName().isBlank()) {
             DEException.throwException("角色名称不能为空");
         }
@@ -78,6 +83,8 @@ public class InternalRoleServer {
 
     @PostMapping("/edit")
     public void edit(@RequestBody RoleEditor editor) {
+        managementAccess.requireAdministrator();
+        if (InternalBuiltInRoles.contains(editor.getId())) throw InternalManagementAccess.forbidden();
         SysRole role = roleRepository.findByIdAndDeleteFlagFalse(editor.getId())
                 .orElseThrow(() -> DEException.getException("角色不存在"));
         role.setName(editor.getName());
@@ -87,6 +94,7 @@ public class InternalRoleServer {
 
     @GetMapping("/detail/{rid}")
     public RoleDetailVO detail(@PathVariable Long rid) {
+        managementAccess.requireAdministrator();
         SysRole role = roleRepository.findByIdAndDeleteFlagFalse(rid)
                 .orElseThrow(() -> DEException.getException("角色不存在"));
         RoleDetailVO vo = new RoleDetailVO();
@@ -99,6 +107,8 @@ public class InternalRoleServer {
 
     @PostMapping("/delete/{rid}")
     public void delete(@PathVariable Long rid) {
+        managementAccess.requireAdministrator();
+        if (InternalBuiltInRoles.contains(rid)) throw InternalManagementAccess.forbidden();
         SysRole role = roleRepository.findByIdAndDeleteFlagFalse(rid)
                 .orElseThrow(() -> DEException.getException("角色不存在"));
         role.setDeleteFlag(true);
@@ -109,7 +119,10 @@ public class InternalRoleServer {
 
     @PostMapping("/mountUser")
     public void mountUser(@RequestBody MountUserRequest request) {
+        managementAccess.requireAdministrator();
         if (request == null || request.getRid() == null || request.getUids() == null) return;
+        roleRepository.findByIdAndDeleteFlagFalse(request.getRid())
+                .orElseThrow(() -> DEException.getException("角色不存在"));
         for (Long uid : request.getUids()) {
             boolean exists = userRoleRepository.findByUserId(uid).stream()
                     .anyMatch(link -> link.getRoleId().equals(request.getRid()));
@@ -124,7 +137,12 @@ public class InternalRoleServer {
 
     @PostMapping("/unMountUser")
     public void unMountUser(@RequestBody UnmountUserRequest request) {
+        managementAccess.requireAdministrator();
         if (request == null || request.getRid() == null || request.getUid() == null) return;
+        if (request.getRid() == InternalBuiltInRoles.ADMINISTRATOR && userRepository.findById(request.getUid())
+                .filter(user -> "admin".equals(user.getAccount())).isPresent()) {
+            throw InternalManagementAccess.forbidden();
+        }
         userRoleRepository.findByUserId(request.getUid()).stream()
                 .filter(link -> link.getRoleId().equals(request.getRid()))
                 .forEach(userRoleRepository::delete);
@@ -142,6 +160,7 @@ public class InternalRoleServer {
 
     @PostMapping("/user/option")
     public List<UserItemVO> userOption(@RequestBody UserRequest request) {
+        managementAccess.requireAdministrator();
         return userRepository.findAllByDeleteFlagFalse().stream().map(user -> {
             UserItemVO vo = new UserItemVO();
             vo.setId(user.getId());

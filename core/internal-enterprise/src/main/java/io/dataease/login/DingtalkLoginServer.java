@@ -5,6 +5,7 @@ import com.auth0.jwt.JWTCreator;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import io.dataease.api.dingtalk.api.DingtalkApi;
 import io.dataease.api.dingtalk.dto.DingtalkChatCheckRequest;
 import io.dataease.api.dingtalk.dto.DingtalkEnableEditor;
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -129,7 +131,11 @@ public class DingtalkLoginServer implements DingtalkApi {
         if (nonce == null || !nonce.matches("[A-Za-z0-9_-]{43}")) {
             DEException.throwException("缺少合法的登录绑定随机数");
         }
-        String userid = exchangeCode(request.getCode());
+        String state = request.getState();
+        DingtalkProfile profile = state != null && state.matches("fit2cloud-dingtalk-oauth-[a-f0-9]{48}")
+                ? exchangeOAuthCode(request.getCode())
+                : new DingtalkProfile(exchangeCode(request.getCode()), null, null, null);
+        String userid = profile.userid();
         if (userid == null || userid.isBlank()) {
             DEException.throwException("无法获取钉钉用户身份");
         }
@@ -140,6 +146,9 @@ public class DingtalkLoginServer implements DingtalkApi {
                 .withClaim("purpose", InternalPlatformTokenVerifier.PURPOSE)
                 .withClaim("origin", 5)
                 .withClaim("sub", userid)
+                .withClaim("profile_name", profile.name())
+                .withClaim("profile_phone", profile.phone())
+                .withClaim("profile_email", profile.email())
                 .withClaim("nonce", nonceHash)
                 .withIssuedAt(new java.util.Date(now))
                 .withExpiresAt(new java.util.Date(now + TimeUnit.MINUTES.toMillis(6)));
@@ -204,6 +213,80 @@ public class DingtalkLoginServer implements DingtalkApi {
         } catch (Exception e) {
             return new DingtalkSettingCreator();
         }
+    }
+
+    record DingtalkProfile(String userid, String name, String phone, String email) {
+    }
+
+    private DingtalkProfile exchangeOAuthCode(String code) {
+        DingtalkSettingCreator settings = rawSettings();
+        if (!Boolean.TRUE.equals(settings.getEnable()) || !Boolean.TRUE.equals(settings.getValid())) {
+            throw DEException.getException("钉钉登录未启用");
+        }
+        try {
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+            JsonNode userToken = oauthRequest(client, "https://api.dingtalk.com/v1.0/oauth2/userAccessToken",
+                    Map.of("clientId", settings.getAppKey(), "clientSecret", settings.getAppSecret(),
+                            "code", code, "grantType", "authorization_code"), null);
+            JsonNode user = oauthRequest(client, "https://api.dingtalk.com/v1.0/contact/users/me",
+                    null, requiredText(userToken, "accessToken"));
+            String unionId = requiredText(user, "unionId");
+            String appTokenUrl = "https://oapi.dingtalk.com/gettoken?appkey=" + encode(settings.getAppKey())
+                    + "&appsecret=" + encode(settings.getAppSecret());
+            String appToken = requiredText(oauthRequest(client, appTokenUrl, null, null), "access_token");
+            JsonNode result = oauthRequest(client, "https://oapi.dingtalk.com/topapi/user/getbyunionid?access_token="
+                    + encode(appToken), Map.of("unionid", unionId), null);
+            String userid = requiredText(result.path("result"), "userid");
+            JsonNode directory = MissingNode.getInstance();
+            try {
+                directory = oauthRequest(client, "https://oapi.dingtalk.com/topapi/v2/user/get?access_token="
+                        + encode(appToken), Map.of("userid", userid), null).path("result");
+            } catch (java.io.IOException | DEException unavailable) {
+                // Directory permissions can limit profile fields without blocking authentication.
+            }
+            return new DingtalkProfile(userid, profileText(directory.path("name"), user.path("nick")),
+                    profileText(directory.path("mobile"), user.path("mobile")),
+                    profileText(directory.path("email"), directory.path("org_email"), user.path("email")));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw DEException.getException("钉钉授权请求已中断");
+        } catch (Exception failure) {
+            throw DEException.getException("钉钉授权验证失败，无法确认企业用户身份");
+        }
+    }
+
+    private String profileText(JsonNode... fields) {
+        for (JsonNode field : fields) {
+            String value = field.asText("").trim();
+            if (!value.isEmpty()) return value;
+        }
+        return null;
+    }
+
+    private JsonNode oauthRequest(HttpClient client, String url, Map<String, String> body, String token)
+            throws java.io.IOException, InterruptedException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(10));
+        if (token != null) {
+            request.header("x-acs-dingtalk-access-token", token);
+        }
+        if (body != null) {
+            request.header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)));
+        }
+        HttpResponse<String> response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        JsonNode result = objectMapper.readTree(response.body());
+        if (response.statusCode() != 200 || result == null || result.path("errcode").asInt(0) != 0) {
+            throw DEException.getException("钉钉授权接口请求失败");
+        }
+        return result;
+    }
+
+    private String requiredText(JsonNode result, String field) {
+        String value = result.path(field).asText("");
+        if (value.isBlank()) {
+            throw DEException.getException("钉钉授权响应缺少必要字段");
+        }
+        return value;
     }
 
     private String exchangeCode(String code) {

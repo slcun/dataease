@@ -23,7 +23,11 @@ import io.dataease.login.InternalPasswordUtils;
 import io.dataease.permission.util.V3UserUtil;
 import io.dataease.result.PageResult;
 import io.dataease.system.dao.auto.entity.SysUser;
+import io.dataease.system.dao.auto.entity.SysRole;
+import io.dataease.system.dao.auto.entity.SysUserRole;
+import io.dataease.system.dao.auto.mapper.InternalPermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
+import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import io.dataease.utils.CacheUtils;
 import io.dataease.utils.IDUtils;
 import io.dataease.utils.IPUtils;
@@ -39,7 +43,10 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.dataease.constant.CacheConstant.UserCacheConstant.USER_COMMUNITY_LANGUAGE;
@@ -48,6 +55,14 @@ import static io.dataease.constant.CacheConstant.UserCacheConstant.USER_COMMUNIT
 @RestController("userServer")
 @RequestMapping("/user")
 public class InternalUserServer {
+
+    @Resource
+    private InternalManagementAccess managementAccess;
+
+    @Resource
+    private InternalPermissionRepository roleRepository;
+    @Resource
+    private SysUserRoleRepository userRoleRepository;
 
     @Resource
     private SysUserRepository userRepository;
@@ -97,19 +112,21 @@ public class InternalUserServer {
     @PostMapping("/pager/{goPage}/{pageSize}")
     public PageResult<UserGridVO> pager(@PathVariable int goPage, @PathVariable int pageSize,
                                         @RequestBody UserGridRequest request) {
+        managementAccess.requireAdministrator();
         String keyword = request == null ? null : request.getKeyword();
-        List<UserGridVO> all = userRepository.findAllByDeleteFlagFalse().stream()
+        List<SysUser> all = userRepository.findAllByDeleteFlagFalse().stream()
                 .filter(user -> keyword == null || keyword.isBlank()
                         || (user.getName() != null && user.getName().contains(keyword))
                         || (user.getAccount() != null && user.getAccount().contains(keyword)))
                 .sorted((a, b) -> Long.compare(b.getCreateTime() == null ? 0 : b.getCreateTime(),
                         a.getCreateTime() == null ? 0 : a.getCreateTime()))
-                .map(this::grid)
                 .collect(Collectors.toList());
         int from = Math.max(0, (goPage - 1) * pageSize);
-        List<UserGridVO> page = from >= all.size() ? Collections.emptyList()
+        List<SysUser> page = from >= all.size() ? Collections.emptyList()
                 : all.subList(from, Math.min(from + pageSize, all.size()));
-        return new PageResult<>(new ArrayList<>(page), (long) all.size(), PageRequest.of(Math.max(0, goPage - 1), pageSize));
+        Map<Long, List<UserGridRoleItem>> roles = rolesForUsers(page.stream().map(SysUser::getId).toList());
+        List<UserGridVO> rows = page.stream().map(user -> grid(user, roles.getOrDefault(user.getId(), List.of()))).toList();
+        return new PageResult<>(new ArrayList<>(rows), (long) all.size(), PageRequest.of(Math.max(0, goPage - 1), pageSize));
     }
 
     @PostMapping("/mumberPager/{goPage}/{pageSize}")
@@ -120,11 +137,13 @@ public class InternalUserServer {
 
     @GetMapping("/queryById/{id}")
     public UserFormVO queryById(@PathVariable Long id) {
+        managementAccess.requireAdministrator();
         return form(findUser(id));
     }
 
     @PostMapping("/create")
     public String create(@RequestBody UserCreator creator) {
+        managementAccess.requireAdministrator();
         if (creator == null || creator.getAccount() == null || creator.getAccount().isBlank()) {
             DEException.throwException("账号不能为空");
         }
@@ -143,8 +162,10 @@ public class InternalUserServer {
 
     @PostMapping("/edit")
     public void edit(@RequestBody UserEditor editor) {
+        managementAccess.requireAdministrator();
         SysUser user = userRepository.findById(editor.getId())
                 .orElseThrow(() -> DEException.getException("用户不存在"));
+        if (Boolean.FALSE.equals(editor.getEnable())) protectBuiltInAdmin(user);
         if (editor.getName() != null) user.setName(editor.getName());
         if (editor.getEmail() != null) user.setEmail(editor.getEmail());
         if (editor.getPhonePrefix() != null) user.setPhonePrefix(editor.getPhonePrefix());
@@ -167,41 +188,59 @@ public class InternalUserServer {
 
     @PostMapping("/delete/{id}")
     public void delete(@PathVariable Long id) {
+        managementAccess.requireAdministrator();
         SysUser user = userRepository.findById(id).orElseThrow(() -> DEException.getException("用户不存在"));
+        protectBuiltInAdmin(user);
         user.setDeleteFlag(true);
         userRepository.save(user);
         logManage.record(LogOT.DELETE, "删除用户: " + user.getAccount());
     }
 
     @PostMapping("/batchDel")
+    @org.springframework.transaction.annotation.Transactional
     public void batchDel(@RequestBody List<Long> ids) {
+        managementAccess.requireAdministrator();
         if (ids == null) return;
         ids.forEach(this::delete);
     }
 
     @PostMapping("/enable")
     public void enable(@RequestBody EnableSwitchRequest request) {
+        managementAccess.requireAdministrator();
         SysUser user = userRepository.findById(request.getId())
                 .orElseThrow(() -> DEException.getException("用户不存在"));
+        if (!Boolean.TRUE.equals(request.getEnable())) protectBuiltInAdmin(user);
         user.setEnable(request.getEnable());
         userRepository.save(user);
     }
 
     @PostMapping("/role/option")
     public List<UserItemVO> optionForRole(@RequestBody UserRequest request) {
-        return userRepository.findAllByDeleteFlagFalse().stream().map(this::item).collect(Collectors.toList());
+        managementAccess.requireAdministrator();
+        Set<Long> assigned = assignedUsers(request);
+        return userRepository.findAllByDeleteFlagFalse().stream()
+                .filter(user -> !assigned.contains(user.getId())).map(this::item).toList();
     }
 
     @PostMapping("/role/selected/{goPage}/{pageSize}")
     public PageResult<UserItemVO> selectedForRole(@PathVariable int goPage, @PathVariable int pageSize,
                                                   @RequestBody UserRequest request) {
+        managementAccess.requireAdministrator();
+        Set<Long> assigned = assignedUsers(request);
         List<UserItemVO> all = userRepository.findAllByDeleteFlagFalse().stream()
+                .filter(user -> assigned.contains(user.getId()))
                 .map(this::item).collect(Collectors.toList());
         int from = Math.max(0, (goPage - 1) * pageSize);
         List<UserItemVO> page = from >= all.size() ? Collections.emptyList()
                 : all.subList(from, Math.min(from + pageSize, all.size()));
         return new PageResult<>(new ArrayList<>(page), (long) all.size(),
                 PageRequest.of(Math.max(0, goPage - 1), pageSize));
+    }
+
+    private Set<Long> assignedUsers(UserRequest request) {
+        if (request == null || request.getRid() == null) return Set.of();
+        return userRoleRepository.findByRoleId(request.getRid()).stream()
+                .map(SysUserRole::getUserId).collect(Collectors.toSet());
     }
 
     @GetMapping("/query")
@@ -228,18 +267,26 @@ public class InternalUserServer {
 
     @GetMapping("/defaultPwd")
     public String defaultPwd() {
+        managementAccess.requireAdministrator();
         return defaultPassword();
     }
 
     @PostMapping("/resetPwd/{id}")
     public void resetPwd(@PathVariable Long id) {
+        managementAccess.requireAdministrator();
         SysUser user = userRepository.findById(id).orElseThrow(() -> DEException.getException("用户不存在"));
+        protectBuiltInAdmin(user);
         user.setPwdHash(InternalPasswordUtils.hash(defaultPassword()));
         userRepository.save(user);
     }
 
+    private void protectBuiltInAdmin(SysUser user) {
+        if ("admin".equals(user.getAccount())) throw InternalManagementAccess.forbidden();
+    }
+
     @PostMapping("/unlock/{id}")
     public void unlock(@PathVariable Long id) {
+        managementAccess.requireAdministrator();
         // 内部实现暂不做失败锁定。
     }
 
@@ -263,6 +310,7 @@ public class InternalUserServer {
     @PostMapping("/batchImport")
     public io.dataease.api.permissions.user.vo.UserImportVO batchImport(
             org.springframework.web.multipart.MultipartFile file) {
+        managementAccess.requireAdministrator();
         DEException.throwException("内部版本暂不支持批量导入");
         return null;
     }
@@ -349,11 +397,33 @@ public class InternalUserServer {
         vo.setEnable(user.getEnable());
         vo.setDefaultOid(user.getOid());
         vo.setOrgName("默认组织");
-        vo.setRoleIds(Collections.emptyList());
+        vo.setRoleIds(rolesForUsers(List.of(user.getId())).getOrDefault(user.getId(), List.of())
+                .stream().map(role -> String.valueOf(role.getId())).toList());
+        vo.setVariables(Collections.emptyList());
         return vo;
     }
 
-    private UserGridVO grid(SysUser user) {
+    private Map<Long, List<UserGridRoleItem>> rolesForUsers(List<Long> userIds) {
+        if (userIds.isEmpty()) return Map.of();
+        List<SysUserRole> memberships = userRoleRepository.findByUserIdIn(userIds);
+        if (memberships.isEmpty()) return Map.of();
+        Map<Long, SysRole> roles = roleRepository.findAllById(memberships.stream()
+                        .map(SysUserRole::getRoleId).distinct().toList()).stream()
+                .filter(role -> !Boolean.TRUE.equals(role.getDeleteFlag()))
+                .collect(Collectors.toMap(SysRole::getId, role -> role));
+        Map<Long, List<UserGridRoleItem>> result = new HashMap<>();
+        for (SysUserRole membership : memberships) {
+            SysRole role = roles.get(membership.getRoleId());
+            if (role == null) continue;
+            UserGridRoleItem item = new UserGridRoleItem();
+            item.setId(role.getId());
+            item.setName(role.getName());
+            result.computeIfAbsent(membership.getUserId(), id -> new ArrayList<>()).add(item);
+        }
+        return result;
+    }
+
+    private UserGridVO grid(SysUser user, List<UserGridRoleItem> roles) {
         UserGridVO vo = new UserGridVO();
         vo.setId(user.getId());
         vo.setAccount(user.getAccount());
@@ -369,7 +439,7 @@ public class InternalUserServer {
         org.setId(user.getOid());
         org.setName("默认组织");
         vo.setOrgItem(org);
-        vo.setRoleItems(Collections.emptyList());
+        vo.setRoleItems(roles);
         return vo;
     }
 
