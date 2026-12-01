@@ -33,6 +33,7 @@ public class InternalMenuInit implements CoreSqlBlock {
             create(9002L, "user", "menu/system/member", "member", 2);
             create(9003L, "auth", "menu/system/resource-auth", "resource-auth", 3);
             create(9004L, "toolbox-log", "menu/system/log", "log", 4);
+            create(9005L, "platform", "menu/setting/platform", "platform", 5);
             em.flush();
         });
     }
