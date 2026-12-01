@@ -28,6 +28,7 @@ import io.dataease.extensions.view.dto.ColumnPermissions;
 import io.dataease.extensions.view.dto.DatasetRowPermissionsTreeItem;
 import io.dataease.extensions.view.dto.DatasetRowPermissionsTreeObj;
 import io.dataease.permission.util.V3UserUtil;
+import io.dataease.system.manage.InternalPermissionManage;
 import io.dataease.utils.BeanUtils;
 import io.dataease.utils.JsonUtil;
 import jakarta.annotation.Resource;
@@ -49,6 +50,9 @@ public class PermissionManage {
 
     @Autowired(required = false)
     private RowPermissionsApi rowPermissionsApi;
+
+    @Resource
+    private InternalPermissionManage internalPermissions;
 
     @Autowired(required = false)
     private ColumnPermissionsApi columnPermissionsApi = null;
@@ -238,6 +242,12 @@ public class PermissionManage {
 
         if (V3UserUtil.isSysAdmin(userId)) {
             return datasetRowPermissions;
+        }
+        if (getRowPermissionsApi() == null) {
+            if (internalPermissions.usesInternalDatasetPermissions()) {
+                return datasetRowPermissions;
+            }
+            throw new IllegalStateException("Row permissions provider is unavailable");
         }
         UserFormVO userEntity = getRowPermissionsApi().getUserById(userId);
         List<Long> roleIds = userEntity.getRoleIds().stream().map(x -> Long.valueOf(x)).collect(Collectors.toList());

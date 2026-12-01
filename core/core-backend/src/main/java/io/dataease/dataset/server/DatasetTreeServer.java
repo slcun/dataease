@@ -1,5 +1,12 @@
 package io.dataease.dataset.server;
 
+import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
+import io.dataease.constant.AuthEnum;
+import io.dataease.exception.DEException;
+import io.dataease.exception.ErrorCategory;
+import io.dataease.permission.util.V3UserUtil;
+import io.dataease.system.manage.InternalPermissionManage;
+
 
 import io.dataease.api.dataset.DatasetTreeApi;
 import io.dataease.api.dataset.dto.DataSetExportRequest;
@@ -39,6 +46,8 @@ public class DatasetTreeServer implements DatasetTreeApi {
     private io.dataease.dataset.dao.auto.mapper.CoreDatasetGroupRepository coreDatasetGroupRepository;
     @Resource
     private RootFolderCreatePermissionManage rootFolderCreatePermissionManage;
+    @Resource
+    private InternalPermissionManage internalPermissions;
     @Resource
     private ExportCenterManage exportCenterManage;
     @Resource
@@ -108,6 +117,14 @@ public class DatasetTreeServer implements DatasetTreeApi {
 
     @Override
     public DatasetGroupInfoDTO get(Long id) throws Exception {
+        if (internalPermissions.usesInternalDatasetPermissions()) {
+            Long uid = V3UserUtil.getUid();
+            if (V3UserUtil.getLink() != null || !internalPermissions.isActiveUser(uid)
+                    || (!internalPermissions.check(new BusiPerCheckDTO(id, BusiResourceEnum.DATASET, AuthEnum.READ))
+                    && !internalPermissions.isDatasetAdministrator(uid))) {
+                throw DEException.of(ErrorCategory.FORBIDDEN, "i18n_error_forbidden");
+            }
+        }
         return datasetGroupManage.getDatasetGroupInfoDTO(id, "preview");
     }
 
