@@ -14,8 +14,16 @@
 
     <modules>
         <module>core-frontend</module>
-        <module>internal-enterprise</module>
         <module>core-backend</module>
     </modules>
+
+    <profiles>
+        <profile>
+            <id>cx-xpack</id>
+            <modules>
+                <module>../cx-xpack</module>
+            </modules>
+        </profile>
+    </profiles>
 
 </project>

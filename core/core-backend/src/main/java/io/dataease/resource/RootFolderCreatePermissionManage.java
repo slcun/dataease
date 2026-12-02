@@ -7,9 +7,10 @@ import io.dataease.constant.BusiResourceEnum;
 import io.dataease.exception.DEException;
 import io.dataease.exception.ErrorCategory;
 import io.dataease.permission.util.V3UserUtil;
-import io.dataease.system.manage.InternalPermissionManage;
+import io.dataease.enterprise.spi.EnterpriseAccess;
 import io.dataease.utils.CommonBeanFactory;
 import jakarta.annotation.Resource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Objects;
@@ -17,8 +18,8 @@ import java.util.Objects;
 @Component
 public class RootFolderCreatePermissionManage {
 
-    @Resource
-    private InternalPermissionManage internalPermissions;
+    @Autowired(required = false)
+    private EnterpriseAccess internalPermissions;
 
     // Compatibility facade: enterprise destination rules live in the permission provider.
     public void check(Long pid, BusiResourceEnum resourceType) {
@@ -31,7 +32,7 @@ public class RootFolderCreatePermissionManage {
         }
         InteractiveAuthApi auth = CommonBeanFactory.getBean(InteractiveAuthApi.class);
         if (auth == null) {
-            if (resourceType == BusiResourceEnum.DATASET && internalPermissions.usesInternalDatasetPermissions()) {
+            if (resourceType == BusiResourceEnum.DATASET && internalPermissions != null && internalPermissions.usesInternalDatasetPermissions()) {
                 if (!V3UserUtil.getProxy().isProxy() && internalPermissions.isDatasetAdministrator(uid)) {
                     return;
                 }

@@ -2,6 +2,7 @@ import path from 'path'
 import pkg from '../package.json'
 import { hmacObfuscation } from './hmac-obfuscation'
 import { resolve } from 'path'
+import { searchForWorkspaceRoot } from 'vite'
 import Vue from '@vitejs/plugin-vue'
 import eslintPlugin from 'vite-plugin-eslint'
 import VueJsx from '@vitejs/plugin-vue-jsx'
@@ -17,12 +18,16 @@ import Components from 'unplugin-vue-components-secondary/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components-secondary/resolvers'
 import { createG2LayoutOptimizerPlugin, createG2LayoutPlugin } from './g2-layout'
 const root = process.cwd()
+const cxXpackFrontend = resolve(root, '../../cx-xpack/xpack-frontend/src')
 
 export function pathResolve(dir: string) {
   return resolve(root, '.', dir)
 }
 export default {
   base: './',
+  server: {
+    fs: { allow: [searchForWorkspaceRoot(root), cxXpackFrontend] }
+  },
   // 插件代理缓存按构建版本失效，升级后不再命中旧路径
   define: {
     __DE_PLUGIN_CACHE_VERSION__: JSON.stringify(`${pkg.version}-${Date.now().toString(36)}`)
@@ -103,6 +108,10 @@ export default {
       {
         find: '@',
         replacement: `${pathResolve('src')}`
+      },
+      {
+        find: '@cx-xpack',
+        replacement: cxXpackFrontend
       }
     ]
   },

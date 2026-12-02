@@ -1844,10 +1844,7 @@ const getMenuList = (val: boolean, data?: any) => {
                 </template>
 
                 <!--    数据填报      -->
-                <DatasourceDataFillingInfo
-                  v-if="appStore.xpackExtensionsAvailable"
-                  :nodeInfo="nodeInfo"
-                />
+                <DatasourceDataFillingInfo v-if="appStore.getXpackValid" :nodeInfo="nodeInfo" />
               </template>
               <template v-if="['es'].includes(nodeInfo.type) && nodeInfo.weight >= 7">
                 <el-row :gutter="24">
@@ -2167,7 +2164,7 @@ const getMenuList = (val: boolean, data?: any) => {
     </el-dialog>
     <relationChart ref="relationChartRef"></relationChart>
 
-    <DsCategoryHandler v-if="appStore.xpackExtensionsAvailable" @load-ds-plugin="loadDsPlugin" />
+    <DsCategoryHandler v-if="appStore.getXpackValid" @load-ds-plugin="loadDsPlugin" />
   </div>
 </template>
 

@@ -1027,7 +1027,7 @@ defineExpose({
         v-if="showFinishPage"
       ></FinishPage>
 
-      <DsCategoryHandler v-if="appStore.xpackExtensionsAvailable" @load-ds-plugin="loadDsPlugin" />
+      <DsCategoryHandler v-if="appStore.getXpackValid" @load-ds-plugin="loadDsPlugin" />
     </div>
   </el-drawer>
   <creat-ds-group

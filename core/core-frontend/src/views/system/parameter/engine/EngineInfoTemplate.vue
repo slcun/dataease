@@ -32,7 +32,7 @@
   />
   <!--    数据填报      -->
   <DatasourceDataFillingInfo
-    v-if="appStore.xpackExtensionsAvailable"
+    v-if="appStore.getXpackValid"
     style="max-width: 100%; padding: 0 24px 8px"
     :nodeInfo="xPackInfo"
   >
@@ -60,14 +60,14 @@ const DatasourceDataFillingInfo = defineAsyncComponent(
 const { t } = useI18n()
 const appStore = useAppStoreWithOut()
 const userStore = useUserStoreWithOut()
-const canManage = ref(!appStore.xpackExtensionsAvailable)
+const canManage = ref(!appStore.getXpackValid)
 const typeMap = dsTypes.reduce((pre, next) => {
   pre[next.type] = next.name
   return pre
 }, {})
 typeMap['h2'] = 'H2'
 const loadDsPlugin = () => {
-  if (!appStore.xpackExtensionsAvailable) return Promise.resolve()
+  if (!appStore.getXpackValid) return Promise.resolve()
   return request.get({ url: '/xpackComponent/dsPlugins' }).then(res => {
     ;(res?.data || []).forEach(item => {
       typeMap[item.type] = item.name
@@ -82,7 +82,7 @@ const templateList = ref<SettingRecord[]>([])
 const templateListTime = ref<SettingRecord[]>([])
 const xPackInfo = ref({ enableDataFill: false, type: undefined })
 const loadManagePermission = async () => {
-  if (!appStore.xpackExtensionsAvailable || userStore.uid === '1') {
+  if (!appStore.getXpackValid || userStore.uid === '1') {
     canManage.value = true
     return
   }

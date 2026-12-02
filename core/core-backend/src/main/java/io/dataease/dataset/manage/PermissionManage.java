@@ -28,7 +28,7 @@ import io.dataease.extensions.view.dto.ColumnPermissions;
 import io.dataease.extensions.view.dto.DatasetRowPermissionsTreeItem;
 import io.dataease.extensions.view.dto.DatasetRowPermissionsTreeObj;
 import io.dataease.permission.util.V3UserUtil;
-import io.dataease.system.manage.InternalPermissionManage;
+import io.dataease.enterprise.spi.EnterpriseAccess;
 import io.dataease.utils.BeanUtils;
 import io.dataease.utils.JsonUtil;
 import jakarta.annotation.Resource;
@@ -51,8 +51,8 @@ public class PermissionManage {
     @Autowired(required = false)
     private RowPermissionsApi rowPermissionsApi;
 
-    @Resource
-    private InternalPermissionManage internalPermissions;
+    @Autowired(required = false)
+    private EnterpriseAccess internalPermissions;
 
     @Autowired(required = false)
     private ColumnPermissionsApi columnPermissionsApi = null;
@@ -244,7 +244,7 @@ public class PermissionManage {
             return datasetRowPermissions;
         }
         if (getRowPermissionsApi() == null) {
-            if (internalPermissions.usesInternalDatasetPermissions()) {
+            if (internalPermissions != null && internalPermissions.usesInternalDatasetPermissions()) {
                 return datasetRowPermissions;
             }
             throw new IllegalStateException("Row permissions provider is unavailable");

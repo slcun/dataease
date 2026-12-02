@@ -13,10 +13,7 @@
   }}</el-divider>
   <el-form-item v-if="anyEnable" class="other-login-item">
     <div class="login-list">
-      <el-button v-if="loginCategory.dingtalk" @click="loginWithDingtalk">
-        <el-icon class="el-icon--left"><logoDingtalk class="svg-icon" /></el-icon>
-        {{ t('login.dingtalk_login') }}
-      </el-button>
+      <component :is="DingtalkEntry" v-if="DingtalkEntry && loginCategory.dingtalk" />
       <QrcodeLdap
         v-if="loginCategory.qrcode || loginCategory.ldap"
         ref="qrcodeLdapHandler"
@@ -43,23 +40,17 @@ import {
   bindingCallbackPath
 } from '@/utils/platformBinding'
 import { exchangeOauth2Token, oauth2CodeKey } from '@/utils/oauth2Login'
-import { ref, onMounted, reactive, nextTick } from 'vue'
+import { ref, onMounted, reactive, nextTick, defineAsyncComponent, type Component } from 'vue'
 import QrcodeLdap from './QrcodeLdap.vue'
 import Oidc from './Oidc.vue'
 import Oauth2 from './Oauth2.vue'
 import Saml2 from './Saml2.vue'
 import Cas from './Cas.vue'
 import QrTab from './QrTab.vue'
-import logoDingtalk from '@/assets/svg/logo_dingtalk.svg'
 import request from '@/config/axios'
 import { useCache } from '@/hooks/web/useCache'
 import router from '@/router'
 import { platformLoginApi, platformTokenApi, loginCategoryApi } from '@/api/login'
-import {
-  consumeDingtalkOAuthState,
-  dingtalkAuthorizationUrl,
-  isDingtalkOAuth
-} from './dingtalkOAuth'
 import type { MfaData } from '@/api/login'
 import { useUserStoreWithOut } from '@/store/modules/user'
 import { getQueryString, isLarkPlatform, isPlatformClient, checkPlatform } from '@/utils/utils'
@@ -70,6 +61,21 @@ import { useI18n } from '@/hooks/web/useI18n'
 import PlatformError from './PlatformError.vue'
 
 const { t } = useI18n()
+// 自研增强包（cx-xpack）可选提供钉钉登录；未安装时为空，保持上游行为。
+interface CxDingtalkOAuth {
+  isDingtalkOAuth: (state: string | null) => boolean
+  acceptCallback: (state: string) => boolean
+}
+const cxOauth = Object.values(
+  import.meta.glob<CxDingtalkOAuth>('@cx-xpack/login/dingtalkOAuth.ts', {
+    import: 'default',
+    eager: true
+  })
+)[0]
+const loadDingtalkEntry = Object.values(
+  import.meta.glob<Component>('@cx-xpack/login/DingtalkEntry.vue', { import: 'default' })
+)[0]
+const DingtalkEntry = loadDingtalkEntry ? defineAsyncComponent(loadDingtalkEntry) : undefined
 interface Categoryparam {
   category: string
   proxy?: string
@@ -298,21 +304,14 @@ const larksuiteToken = async () => {
   return res.data
 }
 
-const loginWithDingtalk = async () => {
-  const { data } = await request.get({ url: '/dingtalk/qrinfo' })
-  if (data?.enable && data?.valid && data?.appKey && data?.callBack) {
-    window.location.assign(dingtalkAuthorizationUrl(data.appKey, data.callBack))
-  }
-}
-
 const dingtalkToken = async () => {
   const state = getQueryString('state')
-  const oauth = isDingtalkOAuth(state)
+  const oauth = !!cxOauth?.isDingtalkOAuth(state)
   const code = (oauth && getQueryString('authCode')) || getQueryString('code')
   if (!code || !state) {
     return null
   }
-  if (oauth && !consumeDingtalkOAuthState(state)) return null
+  if (oauth && !cxOauth.acceptCallback(state)) return null
   const res = await platformTokenApi(5, { code, state })
   userStore.setToken(res.data)
   return res.data

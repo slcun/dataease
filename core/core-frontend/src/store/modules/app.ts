@@ -16,7 +16,6 @@ interface AppState {
   arrowSide: boolean
   xpackValid: boolean
   xpackValidLoaded: boolean
-  xpackExtensionsAvailable: boolean
 }
 
 export const useAppStore = defineStore('app', {
@@ -31,9 +30,8 @@ export const useAppStore = defineStore('app', {
       embeddedTab: false,
       desktop: false,
       arrowSide: false,
-      xpackValid: true,
-      xpackValidLoaded: false,
-      xpackExtensionsAvailable: false
+      xpackValid: false,
+      xpackValidLoaded: false
     }
   },
   getters: {
@@ -80,13 +78,8 @@ export const useAppStore = defineStore('app', {
         return
       }
       this.xpackValidLoaded = true
-      this.xpackValid = true
-      try {
-        const response = await xpackModelApi()
-        this.xpackExtensionsAvailable = typeof response?.data === 'boolean'
-      } catch {
-        this.xpackExtensionsAvailable = false
-      }
+      const res = await xpackModelApi()
+      this.xpackValid = res.data || false
     },
     async refreshXpackValid() {
       this.xpackValidLoaded = false
