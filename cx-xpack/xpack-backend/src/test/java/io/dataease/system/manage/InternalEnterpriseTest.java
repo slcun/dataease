@@ -2,20 +2,25 @@ package io.dataease.system.manage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.dataease.aop.XpackInteractAspect;
+import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.api.permissions.user.dto.EnableSwitchRequest;
 import io.dataease.api.permissions.user.dto.UserCreator;
 import io.dataease.api.permissions.role.dto.UserRequest;
 import io.dataease.api.system.vo.SettingItemVO;
+import io.dataease.constant.AuthEnum;
+import io.dataease.constant.BusiResourceEnum;
 import io.dataease.enterprise.spi.EnterpriseSettings;
 import io.dataease.exception.DEException;
 import io.dataease.i18n.Translator;
 import io.dataease.license.config.XpackInteract;
 import io.dataease.login.InternalMfaService;
 import io.dataease.permission.util.V3UserUtil;
+import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.entity.SysRole;
 import io.dataease.system.dao.auto.entity.SysUser;
 import io.dataease.system.dao.auto.entity.SysUserRole;
 import io.dataease.system.dao.auto.mapper.InternalPermissionRepository;
+import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import io.dataease.utils.EncryptUtils;
@@ -37,6 +42,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -188,6 +194,56 @@ class InternalEnterpriseTest {
             target.setAccount("member");
             server.enable(request);
             verify(repository).save(target);
+        }
+    }
+
+    @Test
+    void resourceCheckDeniesWhenNoGrantConfigured() {
+        var manage = new InternalPermissionManage();
+        var grants = mock(SysResourcePermissionRepository.class);
+        ReflectionTestUtils.setField(manage, "permissionRepository", grants);
+        when(grants.findByResourceIdAndResourceType(100L, BusiResourceEnum.DATASET.getFlag()))
+                .thenReturn(List.of());
+        try (var users = mockStatic(V3UserUtil.class)) {
+            users.when(V3UserUtil::getUid).thenReturn(42L);
+            assertFalse(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));
+        }
+    }
+
+    @Test
+    void resourceCheckAllowsGrantedRoleAndBuiltInAdmin() {
+        var manage = new InternalPermissionManage();
+        var grants = mock(SysResourcePermissionRepository.class);
+        var memberships = mock(SysUserRoleRepository.class);
+        ReflectionTestUtils.setField(manage, "permissionRepository", grants);
+        ReflectionTestUtils.setField(manage, "userRoleRepository", memberships);
+        var grant = new SysResourcePermission();
+        grant.setRoleId(7L);
+        when(grants.findByResourceIdAndResourceType(100L, BusiResourceEnum.DATASET.getFlag()))
+                .thenReturn(List.of(grant));
+        var membership = new SysUserRole();
+        membership.setRoleId(7L);
+        when(memberships.findByUserId(42L)).thenReturn(List.of(membership));
+        try (var users = mockStatic(V3UserUtil.class)) {
+            users.when(V3UserUtil::getUid).thenReturn(42L);
+            assertTrue(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));
+
+            users.when(V3UserUtil::getUid).thenReturn(1L);
+            assertTrue(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));
+
+            users.when(V3UserUtil::getUid).thenReturn(43L);
+            assertFalse(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));
+        }
+    }
+
+    @Test
+    void resourceCheckDeniesMissingIdentityOrIncompleteRequest() {
+        var manage = new InternalPermissionManage();
+        ReflectionTestUtils.setField(manage, "permissionRepository", mock(SysResourcePermissionRepository.class));
+        try (var users = mockStatic(V3UserUtil.class)) {
+            users.when(V3UserUtil::getUid).thenReturn(null);
+            assertFalse(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));
+            assertFalse(manage.check(null));
         }
     }
 

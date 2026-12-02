@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** 最小资源可见性判定：无授权记录视为公开；有记录则按角色白名单，未授权拒绝。 */
+/** 最小资源可见性判定：默认拒绝，仅显式授予的角色可访问。 */
 @Component
 public class InternalPermissionManage implements EnterpriseAccess {
 
@@ -54,12 +54,7 @@ public class InternalPermissionManage implements EnterpriseAccess {
 
     public boolean check(BusiPerCheckDTO dto) {
         if (dto == null || dto.getId() == null || dto.getBusiEnum() == null) {
-            return true;
-        }
-        List<SysResourcePermission> grants = permissionRepository
-                .findByResourceIdAndResourceType(dto.getId(), dto.getBusiEnum().getFlag());
-        if (grants.isEmpty()) {
-            return true;
+            return false;
         }
         Long uid = V3UserUtil.getUid();
         if (uid == null) {
@@ -67,6 +62,11 @@ public class InternalPermissionManage implements EnterpriseAccess {
         }
         if (uid == 1L) {
             return true;
+        }
+        List<SysResourcePermission> grants = permissionRepository
+                .findByResourceIdAndResourceType(dto.getId(), dto.getBusiEnum().getFlag());
+        if (grants.isEmpty()) {
+            return false;
         }
         Set<Long> roleIds = userRoleRepository.findByUserId(uid).stream()
                 .map(SysUserRole::getRoleId).collect(Collectors.toSet());
