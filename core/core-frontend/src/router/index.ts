@@ -137,7 +137,6 @@ export const routes: AppRouteRecordRaw[] = [
         name: 'internal-user-center-index',
         hidden: true,
         component: () => import('@/views/pages/menu/user-center/index.vue'),
-        props: { internal: true },
         meta: { hidden: true }
       }
     ]

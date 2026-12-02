@@ -37,8 +37,9 @@ public class XpackInteractAspect {
             return point.proceed();
         }
         switch (interact.value()) {
-            case "deIndexManage":
-                return Boolean.TRUE;
+            // deIndexManage 表示官方 X-Pack 是否挂载：保持上游 null，避免前端按
+            // "官方企业版全功能可用" 去请求 HMAC 等未实现端点。自研入口改用
+            // /cxXpackAvailable 探测。
             case "corePermissionManage": {
                 Object[] args = point.getArgs();
                 if (args.length > 0 && args[0] instanceof BusiPerCheckDTO dto) {

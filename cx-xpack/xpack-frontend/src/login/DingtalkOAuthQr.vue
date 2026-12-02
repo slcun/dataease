@@ -10,7 +10,14 @@ import { ElMessage } from 'element-plus-secondary'
 import { useI18n } from '@/hooks/web/useI18n'
 import { dingtalkAuthorizationParams } from './dingtalkOAuth'
 
-const { t } = useI18n()
+// 文案随增强包自带，不依赖 core 的 locales（core 保持上游原样）。
+const messages = {
+  'zh-CN': '无法完成钉钉扫码，请使用钉钉登录按钮或联系管理员检查回调地址',
+  'zh-TW': '無法完成釘釘掃碼，請使用釘釘登入按鈕或聯絡管理員檢查回呼地址',
+  'en-US':
+    'DingTalk QR sign-in failed. Use the DingTalk button or ask your administrator to check the callback URL.'
+}
+const { locale } = useI18n()
 let disposed = false
 onUnmounted(() => {
   disposed = true
@@ -30,7 +37,7 @@ const getQrInfo = () => {
 
 const initOAuthQr = async () => {
   const showError = () => {
-    if (!disposed) ElMessage.error(t('login.dingtalk_qr_failed'))
+    if (!disposed) ElMessage.error(messages[locale.value] ?? messages['zh-CN'])
   }
   try {
     const { data } = await getQrInfo()

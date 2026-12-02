@@ -3,7 +3,7 @@ import { store } from '../index'
 import { useCache } from '@/hooks/web/useCache'
 const { wsCache } = useCache()
 import { modelApi } from '@/api/login'
-import { xpackModelApi } from '@/api/plugin'
+import { cxXpackAvailableApi, xpackModelApi } from '@/api/plugin'
 interface AppState {
   size: boolean
   pageLoading: boolean
@@ -16,6 +16,7 @@ interface AppState {
   arrowSide: boolean
   xpackValid: boolean
   xpackValidLoaded: boolean
+  cxXpackAvailable: boolean
 }
 
 export const useAppStore = defineStore('app', {
@@ -31,7 +32,8 @@ export const useAppStore = defineStore('app', {
       desktop: false,
       arrowSide: false,
       xpackValid: false,
-      xpackValidLoaded: false
+      xpackValidLoaded: false,
+      cxXpackAvailable: false
     }
   },
   getters: {
@@ -64,6 +66,10 @@ export const useAppStore = defineStore('app', {
     },
     getXpackValid(): boolean {
       return this.xpackValid
+    },
+    // 自研入口（钉钉登录、邮件设置、个人中心等）专用：官方 X-Pack 或自研增强包任一可用即显示。
+    getAnyXpackValid(): boolean {
+      return this.xpackValid || this.cxXpackAvailable
     }
   },
   actions: {
@@ -78,8 +84,10 @@ export const useAppStore = defineStore('app', {
         return
       }
       this.xpackValidLoaded = true
-      const res = await xpackModelApi()
-      this.xpackValid = res.data || false
+      const [official, cx] = await Promise.allSettled([xpackModelApi(), cxXpackAvailableApi()])
+      // 官方 X-Pack 严格按 /xpackModel 判断；自研增强包单独记录，供 getAnyXpackValid 使用。
+      this.xpackValid = official.status === 'fulfilled' && official.value?.data === true
+      this.cxXpackAvailable = cx.status === 'fulfilled' && cx.value?.data === true
     },
     async refreshXpackValid() {
       this.xpackValidLoaded = false

@@ -144,7 +144,7 @@ const invalidPwdCb = cbParam => {
     router.push({ path: queryRedirectPath })
   }
 }
-const xpackLoadFail = ref(!appStore.getXpackValid)
+const xpackLoadFail = ref(!appStore.getAnyXpackValid)
 const loadingText = ref('加载中...')
 const loginContainer = ref()
 const loginContainerWidth = ref(0)
@@ -152,7 +152,7 @@ const showLoginImage = computed<boolean>(() => {
   return !(loginContainerWidth.value < 889)
 })
 
-const preheat = ref(appStore.getXpackValid)
+const preheat = ref(appStore.getAnyXpackValid)
 const showLoginErrorMsg = () => {
   if (!loginErrorMsg.value) {
     return
@@ -358,7 +358,7 @@ onMounted(async () => {
               </div>
 
               <Handler
-                v-if="appStore.getXpackValid"
+                v-if="appStore.getAnyXpackValid"
                 ref="xpackLoginHandler"
                 @switch-tab="switchTab"
                 @auto-callback="autoCallback"

@@ -1,6 +1,8 @@
 package io.dataease.system.manage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.dataease.aop.DatasetPreviewAccessAspect;
+import io.dataease.aop.RootFolderCreateAccessAspect;
 import io.dataease.aop.XpackInteractAspect;
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.api.permissions.user.dto.EnableSwitchRequest;
@@ -23,6 +25,7 @@ import io.dataease.system.dao.auto.mapper.InternalPermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
+import io.dataease.utils.CommonBeanFactory;
 import io.dataease.utils.EncryptUtils;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.aspectj.lang.ProceedingJoinPoint;
@@ -43,6 +46,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -50,6 +54,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -245,6 +250,71 @@ class InternalEnterpriseTest {
             assertFalse(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));
             assertFalse(manage.check(null));
         }
+    }
+
+    @Test
+    void datasetPreviewAspectDeniesInactiveOrUngrantedUser() throws Throwable {
+        var permissions = mock(InternalPermissionManage.class);
+        var aspect = new DatasetPreviewAccessAspect(permissions);
+        var point = mock(ProceedingJoinPoint.class);
+        when(permissions.usesInternalDatasetPermissions()).thenReturn(true);
+        when(permissions.isActiveUser(43L)).thenReturn(true);
+        try (var users = mockStatic(V3UserUtil.class); var translator = mockStatic(Translator.class)) {
+            users.when(V3UserUtil::getUid).thenReturn(43L);
+            assertThrows(DEException.class, () -> aspect.around(point, 100L));
+            verifyNoInteractions(point);
+
+            when(permissions.check(any())).thenReturn(true);
+            when(point.proceed()).thenReturn("preview");
+            assertEquals("preview", aspect.around(point, 100L));
+            verify(point).proceed();
+        }
+    }
+
+    @Test
+    void datasetPreviewAspectBypassesWhenInternalPermissionsDisabled() throws Throwable {
+        var permissions = mock(InternalPermissionManage.class);
+        var aspect = new DatasetPreviewAccessAspect(permissions);
+        var point = mock(ProceedingJoinPoint.class);
+        when(permissions.usesInternalDatasetPermissions()).thenReturn(false);
+        when(point.proceed()).thenReturn("upstream");
+
+        assertEquals("upstream", aspect.around(point, 100L));
+        verify(permissions, never()).check(any());
+    }
+
+    @Test
+    void rootFolderCreateAspectAllowsOnlyDatasetAdministrator() throws Throwable {
+        var permissions = mock(InternalPermissionManage.class);
+        var aspect = new RootFolderCreateAccessAspect(permissions);
+        var point = mock(ProceedingJoinPoint.class);
+        when(permissions.usesInternalDatasetPermissions()).thenReturn(true);
+        when(permissions.isDatasetAdministrator(42L)).thenReturn(true);
+        try (var users = mockStatic(V3UserUtil.class, RETURNS_DEEP_STUBS);
+             var beans = mockStatic(CommonBeanFactory.class);
+             var translator = mockStatic(Translator.class)) {
+            users.when(V3UserUtil::getUid).thenReturn(42L);
+            users.when(V3UserUtil::getLink).thenReturn(null);
+            assertNull(aspect.around(point, null, BusiResourceEnum.DATASET));
+            assertNull(aspect.around(point, 100L, BusiResourceEnum.DATASET));
+
+            users.when(V3UserUtil::getUid).thenReturn(43L);
+            assertThrows(DEException.class, () -> aspect.around(point, null, BusiResourceEnum.DATASET));
+            assertThrows(DEException.class, () -> aspect.around(point, 100L, BusiResourceEnum.DATASET));
+            verifyNoInteractions(point);
+        }
+    }
+
+    @Test
+    void rootFolderCreateAspectDelegatesForNonDatasetResource() throws Throwable {
+        var permissions = mock(InternalPermissionManage.class);
+        var aspect = new RootFolderCreateAccessAspect(permissions);
+        var point = mock(ProceedingJoinPoint.class);
+        when(permissions.usesInternalDatasetPermissions()).thenReturn(true);
+        when(point.proceed()).thenReturn("upstream");
+
+        assertEquals("upstream", aspect.around(point, 100L, BusiResourceEnum.PANEL));
+        verify(permissions, never()).isDatasetAdministrator(any());
     }
 
     private InternalSettings settingsFixture() {

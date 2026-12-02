@@ -22,9 +22,6 @@ import icon_security from '@/assets/svg/icon_security.svg'
 import icon_webhook from '@/assets/svg/icon_webhook.svg'
 import icon_template from '@/assets/svg/icon_template.svg'
 import log from '@/assets/svg/log.svg'
-import toolboxLog from '@/assets/svg/toolbox-log.svg'
-import member from '@/assets/svg/icon_member_filled.svg'
-import memberAdd from '@/assets/svg/icon_member-add_outlined.svg'
 import img from '@/assets/svg/img.svg'
 import dvAi from '@/assets/svg/dv-ai.svg'
 
@@ -46,16 +43,13 @@ const iconMap = {
   threshold: threshold,
   org: org,
   peoples: peoples,
-  icon_member_filled: member,
-  'icon_member-add_outlined': memberAdd,
   report: report,
   sync: sync,
   icon_template,
   img,
   'dv-ai': dvAi,
   'dv-picture-show': img,
-  log,
-  'toolbox-log': toolboxLog
+  log
 }
 
 const titleWithIcon = props => {

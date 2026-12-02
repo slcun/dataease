@@ -30,7 +30,6 @@ interface UserForm {
 }
 
 const props = defineProps({
-  internal: propTypes.bool.def(false),
   globalMfaStatus: propTypes.number.def(0),
   userMfaBound: propTypes.bool.def(false)
 })
@@ -309,9 +308,8 @@ const beforeMfaUnbindClose = async (action, instance, done) => {
   } catch {
     return
   }
-  const res = props.internal
-    ? await request.post({ url: '/user/mfaUnbind', data: { code: state.mfaForm.code } })
-    : await request.post({ url: `/user/mfaUnbind/${state.mfaForm.code}` })
+  const url = `/user/mfaUnbind/${state.mfaForm.code}`
+  const res = await request.post({ url })
   const data = res.data
   if (!data || data === '0') {
     unbindMsg.value = ''
@@ -514,17 +512,11 @@ onMounted(() => {
         </template>
 
         <el-switch
-          v-if="!props.internal && !mfaSwitchTips"
+          v-if="!mfaSwitchTips"
           :disabled="mfaSwitchDisable"
           v-model="state.form.mfaEnable"
         />
-        <el-tooltip
-          v-else-if="!props.internal"
-          class="box-item"
-          effect="dark"
-          :content="mfaSwitchTips"
-          placement="top"
-        >
+        <el-tooltip v-else class="box-item" effect="dark" :content="mfaSwitchTips" placement="top">
           <el-switch :disabled="mfaSwitchDisable" v-model="state.form.mfaEnable" />
         </el-tooltip>
       </el-form-item>
