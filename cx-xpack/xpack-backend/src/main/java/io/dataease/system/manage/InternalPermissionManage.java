@@ -1,7 +1,6 @@
 package io.dataease.system.manage;
 
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
-import io.dataease.enterprise.spi.EnterpriseAccess;
 import io.dataease.permission.util.V3UserUtil;
 import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.entity.SysUserRole;
@@ -16,9 +15,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** 最小资源可见性判定：默认拒绝，仅显式授予的角色可访问。 */
+/** 最小资源可见性判定：默认拒绝，仅显式授予的角色可访问。core 通过反射按 bean 名调用。 */
 @Component
-public class InternalPermissionManage implements EnterpriseAccess {
+public class InternalPermissionManage {
 
     @Resource
     private SysResourcePermissionRepository permissionRepository;
@@ -37,7 +36,6 @@ public class InternalPermissionManage implements EnterpriseAccess {
         return internalDatasetPermissionsEnabled;
     }
 
-    @Override
     public boolean canManageSystem() {
         return V3UserUtil.getLink() == null && isDatasetAdministrator(V3UserUtil.getUid());
     }

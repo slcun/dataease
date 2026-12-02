@@ -4,7 +4,6 @@ import io.dataease.ai.support.AiErrors;
 
 import io.dataease.api.permissions.auth.api.InteractiveAuthApi;
 import io.dataease.permission.util.V3UserUtil;
-import io.dataease.enterprise.spi.EnterpriseAccess;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import java.util.Objects;
@@ -14,14 +13,11 @@ import java.util.function.Supplier;
 public class AiAccess {
     public record Identity(Long actor, Long organization, Long proxy, AiDeploymentMode.State deployment) { }
     private final ObjectProvider<InteractiveAuthApi> authorization;
-    private final ObjectProvider<EnterpriseAccess> internalAuthorization;
     private final AiDeploymentMode deployment;
     private final ThreadLocal<Identity> verifiedUsage = new ThreadLocal<>();
     public AiAccess(ObjectProvider<InteractiveAuthApi> authorization,
-                    ObjectProvider<EnterpriseAccess> internalAuthorization,
                     AiDeploymentMode deployment) {
         this.authorization = authorization;
-        this.internalAuthorization = internalAuthorization;
         this.deployment = deployment;
     }
     public AiDeploymentMode.State mode() { return deployment.current(); }
@@ -117,7 +113,15 @@ public class AiAccess {
 
     /** 仅社区模式使用的内部管理员判定；许可模式不经过此路径。 */
     private boolean internalAdmin(Long actorId) {
-        EnterpriseAccess internal = internalAuthorization.getIfAvailable();
-        return internal != null && internal.isDatasetAdministrator(actorId);
+        Object internal = io.dataease.utils.CommonBeanFactory.getBean("internalPermissionManage");
+        if (internal == null) {
+            return false;
+        }
+        try {
+            java.lang.reflect.Method method = internal.getClass().getMethod("isDatasetAdministrator", Long.class);
+            return (Boolean) method.invoke(internal, actorId);
+        } catch (ReflectiveOperationException e) {
+            return false;
+        }
     }
 }
