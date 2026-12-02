@@ -116,15 +116,6 @@ const moreList = [
     command: 'delete'
   }
 ]
-const selfMoreList = [
-  {
-    label: t('setting_mfa.reset_key_tips'),
-    divided: false,
-    svgName: icon_mfa_reset,
-    command: 'resetMfa'
-  }
-]
-
 const moreHandler = (cmd: string, row: Org) => {
   if (cmd === 'delete') {
     delHandler(row)
@@ -753,14 +744,12 @@ const unlockHandler = row => {
                   </div>
                 </el-popover>
               </div>
-              <div class="user-icon-more">
+              <div v-if="scope.row.id !== curUid" class="user-icon-more">
                 <handle-more
                   class="user-handle-more"
                   @handle-command="cmd => moreHandler(cmd, scope.row)"
                   :menu-list="
-                    scope.row.id === curUid
-                      ? selfMoreList
-                      : moreList.filter(item => item.command !== 'unlock' || scope.row.locked)
+                    moreList.filter(item => item.command !== 'unlock' || scope.row.locked)
                   "
                 />
               </div>

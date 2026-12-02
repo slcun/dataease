@@ -121,10 +121,9 @@ initShowSystem()
 if (showSystem.value) {
   // linkLoaded([{ id: 4, link: '/sys-setting/parameter', label: t('commons.system_setting') }])
   linkLoaded([{ id: 4, label: t('commons.system_setting'), method: 'toSystemCfg' }])
-  const desktop = wsCache.get('app.desktop')
-  if (!desktop) {
-    linkLoaded([{ id: 2, link: '/modify-pwd/index', label: t('user.change_password') }])
-  }
+}
+if (!wsCache.get('app.desktop')) {
+  linkLoaded([{ id: 2, link: '/modify-pwd/index', label: t('user.change_password') }])
 }
 </script>
 

@@ -126,6 +126,23 @@ export const routes: AppRouteRecordRaw[] = [
     component: () => import('@/custom-component/rich-text/DeRichTextViewV3.vue')
   },
   {
+    path: '/user-center',
+    name: 'internal-user-center',
+    hidden: true,
+    meta: {},
+    component: () => import('@/layout/index.vue'),
+    children: [
+      {
+        path: 'index',
+        name: 'internal-user-center-index',
+        hidden: true,
+        component: () => import('@/views/pages/menu/user-center/index.vue'),
+        props: { internal: true },
+        meta: { hidden: true }
+      }
+    ]
+  },
+  {
     path: '/modify-pwd',
     name: 'modify-pwd',
     hidden: true,

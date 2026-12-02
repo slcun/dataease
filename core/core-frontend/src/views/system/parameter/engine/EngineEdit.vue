@@ -47,7 +47,7 @@ const engineTypeOptions = computed(() => {
 })
 const feLabelPrefix = computed(() => (nodeInfo.type === 'StarRocks' ? 'FE ' : ''))
 const loadDsPlugin = () => {
-  if (!appStore.getXpackValid) return
+  if (!appStore.xpackExtensionsAvailable) return
   request.get({ url: '/xpackComponent/dsPlugins' }).then(res => {
     pluginDs.value = res?.data || []
   })
@@ -621,7 +621,7 @@ defineExpose({
         </el-row>
       </template>
       <!--    数据填报      -->
-      <DatasourceEnableDataFilling v-if="appStore.getXpackValid" :form="nodeInfo" />
+      <DatasourceEnableDataFilling v-if="appStore.xpackExtensionsAvailable" :form="nodeInfo" />
     </el-form>
     <template #footer>
       <span class="dialog-footer">

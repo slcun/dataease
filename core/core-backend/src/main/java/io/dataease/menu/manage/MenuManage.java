@@ -7,6 +7,7 @@ import io.dataease.license.config.XpackInteract;
 import io.dataease.menu.bo.MenuTreeNode;
 import io.dataease.menu.dao.auto.entity.CoreMenu;
 import io.dataease.menu.dao.auto.mapper.CoreMenuRepository;
+import io.dataease.system.manage.InternalManagementAccess;
 import io.dataease.utils.BeanUtils;
 import jakarta.annotation.Resource;
 import jakarta.persistence.criteria.Predicate;
@@ -31,10 +32,15 @@ public class MenuManage {
     @Resource
     private CoreMenuRepository coreMenuRepository;
 
+    @Resource
+    private InternalManagementAccess managementAccess;
 
     @XpackInteract(value = "menuApi")
     public List<MenuVO> query(List<CoreMenu> coreMenus) {
-        List<MenuTreeNode> menuTreeNodes = new ArrayList<>(coreMenus.stream().map(menu -> BeanUtils.copyBean(new MenuTreeNode(), menu)).toList());
+        boolean canManageSystem = managementAccess.canManageSystem();
+        List<MenuTreeNode> menuTreeNodes = new ArrayList<>(coreMenus.stream()
+                .filter(menu -> canManageSystem || menu.getPid() != ROOTID || !"/sys-setting".equals(menu.getPath()))
+                .map(menu -> BeanUtils.copyBean(new MenuTreeNode(), menu)).toList());
         menuTreeNodes.sort(Comparator.comparing(MenuTreeNode::getMenuSort));
         List<MenuTreeNode> treeNodes = buildPOTree(menuTreeNodes);
         return convertTree(treeNodes);

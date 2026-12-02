@@ -31,9 +31,11 @@ import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import io.dataease.utils.CacheUtils;
 import io.dataease.utils.IDUtils;
 import io.dataease.utils.IPUtils;
+import io.dataease.utils.RsaUtils;
 import jakarta.annotation.Resource;
 import org.springframework.core.env.Environment;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -142,6 +144,7 @@ public class InternalUserServer {
     }
 
     @PostMapping("/create")
+    @Transactional
     public String create(@RequestBody UserCreator creator) {
         managementAccess.requireAdministrator();
         if (creator == null || creator.getAccount() == null || creator.getAccount().isBlank()) {
@@ -156,11 +159,13 @@ public class InternalUserServer {
         user.setPhone(creator.getPhone());
         user.setEnable(creator.getEnable() == null || creator.getEnable());
         userRepository.save(user);
+        updateRoles(user, creator.getRoleIds());
         logManage.record(LogOT.CREATE, "创建用户: " + creator.getAccount());
         return String.valueOf(user.getId());
     }
 
     @PostMapping("/edit")
+    @Transactional
     public void edit(@RequestBody UserEditor editor) {
         managementAccess.requireAdministrator();
         SysUser user = userRepository.findById(editor.getId())
@@ -173,7 +178,31 @@ public class InternalUserServer {
         if (editor.getEnable() != null) user.setEnable(editor.getEnable());
         user.setUpdateTime(System.currentTimeMillis());
         userRepository.save(user);
+        updateRoles(user, editor.getRoleIds());
         logManage.record(LogOT.MODIFY, "编辑用户: " + user.getAccount());
+    }
+
+    private void updateRoles(SysUser user, List<Long> requested) {
+        if (requested == null) return;
+        Set<Long> roleIds = new java.util.LinkedHashSet<>(requested);
+        if ("admin".equals(user.getAccount()) && !roleIds.contains(InternalBuiltInRoles.ADMINISTRATOR)) {
+            throw InternalManagementAccess.forbidden();
+        }
+        if (roleIds.contains(null) || roleRepository.findAllById(roleIds).stream()
+                .filter(role -> Boolean.FALSE.equals(role.getDeleteFlag())).count() != roleIds.size()) {
+            throw DEException.of(io.dataease.exception.ErrorCategory.VALIDATION, "i18n_error_invalid_parameter");
+        }
+        List<SysUserRole> existing = userRoleRepository.findByUserId(user.getId());
+        Set<Long> existingIds = existing.stream().map(SysUserRole::getRoleId).collect(Collectors.toSet());
+        userRoleRepository.deleteAll(existing.stream().filter(link -> !roleIds.contains(link.getRoleId())).toList());
+        for (Long roleId : roleIds) {
+            if (existingIds.contains(roleId)) continue;
+            SysUserRole link = new SysUserRole();
+            link.setId(IDUtils.snowID());
+            link.setUserId(user.getId());
+            link.setRoleId(roleId);
+            userRoleRepository.save(link);
+        }
     }
 
     @PostMapping("/personEdit")
@@ -197,7 +226,7 @@ public class InternalUserServer {
     }
 
     @PostMapping("/batchDel")
-    @org.springframework.transaction.annotation.Transactional
+    @Transactional
     public void batchDel(@RequestBody List<Long> ids) {
         managementAccess.requireAdministrator();
         if (ids == null) return;
@@ -293,36 +322,27 @@ public class InternalUserServer {
     @PostMapping("/modifyPwd")
     public void modifyPwd(@RequestBody ModifyPwdRequest request) {
         SysUser user = currentUser();
-        user.setPwdHash(InternalPasswordUtils.hash(request.getNewPwd()));
+        String currentPassword;
+        String newPassword;
+        try {
+            currentPassword = RsaUtils.decryptStr(request.getPwd());
+            newPassword = RsaUtils.decryptStr(request.getNewPwd());
+        } catch (RuntimeException invalidInput) {
+            throw DEException.of(io.dataease.exception.ErrorCategory.VALIDATION, "i18n_error_invalid_parameter");
+        }
+        if (currentPassword == null || !InternalPasswordUtils.matches(currentPassword, user.getPwdHash())) {
+            throw InternalManagementAccess.forbidden();
+        }
+        if (newPassword == null || newPassword.isBlank() || newPassword.length() < 8 || newPassword.length() > 20) {
+            throw DEException.of(io.dataease.exception.ErrorCategory.VALIDATION, "i18n_error_invalid_parameter");
+        }
+        user.setPwdHash(InternalPasswordUtils.hash(newPassword));
         userRepository.save(user);
     }
 
     @PostMapping("/switch/{id}")
     public void switchOrg(@PathVariable Long id) {
         // 内部版本只有一个默认组织。
-    }
-
-    @PostMapping("/excelTemplate")
-    public void excelTemplate() {
-        DEException.throwException("内部版本暂不支持批量导入模板");
-    }
-
-    @PostMapping("/batchImport")
-    public io.dataease.api.permissions.user.vo.UserImportVO batchImport(
-            org.springframework.web.multipart.MultipartFile file) {
-        managementAccess.requireAdministrator();
-        DEException.throwException("内部版本暂不支持批量导入");
-        return null;
-    }
-
-    @GetMapping("/errorRecord/{key}")
-    public void errorRecord(@PathVariable String key) {
-        DEException.throwException("内部版本暂无导入失败记录");
-    }
-
-    @GetMapping("/clearErrorRecord/{key}")
-    public void clearErrorRecord(@PathVariable String key) {
-        // 无导入记录可清理。
     }
 
     @GetMapping("/bindStatus")

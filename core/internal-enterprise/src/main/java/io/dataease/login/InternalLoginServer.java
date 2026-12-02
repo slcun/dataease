@@ -34,6 +34,9 @@ public class InternalLoginServer {
     @Resource
     private InternalLogManage logManage;
 
+    @Resource
+    private InternalMfaService mfa;
+
     @PostMapping("/login/localLogin")
     public TokenVO localLogin(@RequestBody Map<String, String> body) {
         String name = RsaUtils.decryptStr(body.get("name"));
@@ -47,8 +50,7 @@ public class InternalLoginServer {
             logManage.record(LogOT.LOGIN, "登录失败: " + name, false, "密码错误");
             DEException.throwException(Translator.get("i18n_login_name_pwd_err"));
         }
-        logManage.record(LogOT.LOGIN, "本地登录: " + name);
-        return token(user.getId());
+        return authenticate(user, "本地登录: " + name);
     }
 
     @GetMapping("/logout")
@@ -69,5 +71,12 @@ public class InternalLoginServer {
         Algorithm algorithm = Algorithm.HMAC256(internalAuthConfig.tokenSecret());
         JWTCreator.Builder builder = JWT.create().withClaim("uid", uid);
         return new TokenVO(builder.sign(algorithm), 0L);
+    }
+
+    TokenVO authenticate(SysUser user, String auditMessage) {
+        TokenVO challenge = mfa.challenge(user.getId());
+        if (challenge != null) return challenge;
+        logManage.record(LogOT.LOGIN, auditMessage);
+        return token(user.getId());
     }
 }

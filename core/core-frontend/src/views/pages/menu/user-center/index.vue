@@ -28,6 +28,7 @@ import request from '@/config/axios'
 import { rsaEncryp, ensureDekey } from '@/utils/encryption'
 import { clearBinding, type PreparedBinding } from '@/utils/platformBinding'
 const userStore = useUserStoreWithOut()
+const props = defineProps<{ internal?: boolean }>()
 
 const isAdmin = computed(() => userStore.getUid === '1')
 const { t } = useI18n()
@@ -50,6 +51,9 @@ const tabs = [
     value: 'apiKey'
   }
 ]
+if (props.internal) {
+  tabs.pop()
+}
 if (inPlatformClient.value) {
   tabs.splice(1, 1)
 }
@@ -243,6 +247,10 @@ const saved = () => {
 }
 
 const switchTab = (index: number) => {
+  if (props.internal) {
+    activeTab.value = index === 2 && !inPlatformClient.value ? 'updatePwd' : 'info'
+    return
+  }
   if (index) {
     const tabNames = ['info', 'updatePwd', 'apiKey']
     if (inPlatformClient.value && index !== 1) {
@@ -305,8 +313,10 @@ const queryMfaBound = () => {
 const refreshMfa = (val: boolean) => {
   userMfaBound.value = val
 }
-queryPlatformStatus()
-queryGlobalMfaStatus()
+if (!props.internal) {
+  queryPlatformStatus()
+  queryGlobalMfaStatus()
+}
 queryMfaBound()
 
 watch(
@@ -414,14 +424,18 @@ watch(
                     </div>
                   </div>
                   <p class="value">
-                    {{ staticForm.mfaEnable ? t('commons.enable') : t('setting_mfa.status_0') }}
+                    {{
+                      (props.internal ? userMfaBound : staticForm.mfaEnable)
+                        ? t('commons.enable')
+                        : t('setting_mfa.status_0')
+                    }}
                   </p>
                 </div>
               </el-col>
             </el-row>
           </div>
 
-          <div class="base-info">
+          <div v-if="!props.internal" class="base-info">
             <div class="info-title flex-align-center">
               <span class="title">
                 {{ t('userCenter.binding_settings') }}
@@ -517,6 +531,7 @@ watch(
   </el-dialog>
   <UserForm
     ref="userForm"
+    :internal="props.internal"
     :global-mfa-status="globalMfaStatus"
     :user-mfa-bound="userMfaBound"
     @saved="saved"

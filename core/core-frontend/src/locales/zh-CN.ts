@@ -1089,6 +1089,7 @@ export default {
     account_login: '账号登录',
     other_login: '其他登录方式',
     dingtalk_login: '钉钉登录',
+    dingtalk_qr_failed: '无法完成钉钉扫码，请使用钉钉登录按钮或联系管理员检查回调地址',
     pwd_invalid_error: '密码已过期请联系管理员修改或重置',
     pwd_exp_tips: '密码在 {0} 天后过期，请尽快修改密码',
     qr_code: '二维码',

@@ -416,7 +416,12 @@ const cancelRole = (row: any) => {
                   </div>
                 </div>
               </el-popover>
-              <el-tooltip effect="dark" :content="t('setting_mfa.reset_key_tips')" placement="top">
+              <el-tooltip
+                v-if="row.id !== curUid"
+                effect="dark"
+                :content="t('setting_mfa.reset_key_tips')"
+                placement="top"
+              >
                 <el-button text @click="resetMfaHandler(row)">
                   <template #icon>
                     <Icon name="icon_mfa_reset"><icon_mfa_reset class="svg-icon" /></Icon>

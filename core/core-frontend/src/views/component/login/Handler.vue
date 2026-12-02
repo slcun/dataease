@@ -14,6 +14,7 @@
   <el-form-item v-if="anyEnable" class="other-login-item">
     <div class="login-list">
       <el-button v-if="loginCategory.dingtalk" @click="loginWithDingtalk">
+        <el-icon class="el-icon--left"><logoDingtalk class="svg-icon" /></el-icon>
         {{ t('login.dingtalk_login') }}
       </el-button>
       <QrcodeLdap
@@ -49,6 +50,7 @@ import Oauth2 from './Oauth2.vue'
 import Saml2 from './Saml2.vue'
 import Cas from './Cas.vue'
 import QrTab from './QrTab.vue'
+import logoDingtalk from '@/assets/svg/logo_dingtalk.svg'
 import request from '@/config/axios'
 import { useCache } from '@/hooks/web/useCache'
 import router from '@/router'

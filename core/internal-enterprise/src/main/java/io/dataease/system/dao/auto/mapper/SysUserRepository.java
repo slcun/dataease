@@ -11,6 +11,8 @@ public interface SysUserRepository extends JpaRepository<SysUser, Long>, JpaSpec
 
     Optional<SysUser> findByAccountAndDeleteFlagFalse(String account);
 
+    Optional<SysUser> findByAccount(String account);
+
     Optional<SysUser> findByDingtalkUseridAndDeleteFlagFalse(String dingtalkUserid);
 
     List<SysUser> findAllByDeleteFlagFalse();

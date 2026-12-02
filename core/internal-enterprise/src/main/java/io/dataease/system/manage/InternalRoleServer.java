@@ -159,15 +159,7 @@ public class InternalRoleServer {
     }
 
     @PostMapping("/user/option")
-    public List<UserItemVO> userOption(@RequestBody UserRequest request) {
-        managementAccess.requireAdministrator();
-        return userRepository.findAllByDeleteFlagFalse().stream().map(user -> {
-            UserItemVO vo = new UserItemVO();
-            vo.setId(user.getId());
-            vo.setAccount(user.getAccount());
-            vo.setName(user.getName());
-            vo.setEnable(user.getEnable());
-            return vo;
-        }).collect(Collectors.toList());
+    public List<RoleVO> userOption(@RequestBody UserRequest request) {
+        return query();
     }
 }

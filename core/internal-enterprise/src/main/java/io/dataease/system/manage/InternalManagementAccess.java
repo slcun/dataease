@@ -14,9 +14,13 @@ public class InternalManagementAccess {
     }
 
     public void requireAdministrator() {
-        if (V3UserUtil.getLink() != null || !permissions.isDatasetAdministrator(V3UserUtil.getUid())) {
+        if (!canManageSystem()) {
             throw forbidden();
         }
+    }
+
+    public boolean canManageSystem() {
+        return V3UserUtil.getLink() == null && permissions.isDatasetAdministrator(V3UserUtil.getUid());
     }
 
     static DEException forbidden() {

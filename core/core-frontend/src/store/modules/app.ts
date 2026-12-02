@@ -3,6 +3,7 @@ import { store } from '../index'
 import { useCache } from '@/hooks/web/useCache'
 const { wsCache } = useCache()
 import { modelApi } from '@/api/login'
+import { xpackModelApi } from '@/api/plugin'
 interface AppState {
   size: boolean
   pageLoading: boolean
@@ -15,6 +16,7 @@ interface AppState {
   arrowSide: boolean
   xpackValid: boolean
   xpackValidLoaded: boolean
+  xpackExtensionsAvailable: boolean
 }
 
 export const useAppStore = defineStore('app', {
@@ -30,7 +32,8 @@ export const useAppStore = defineStore('app', {
       desktop: false,
       arrowSide: false,
       xpackValid: true,
-      xpackValidLoaded: false
+      xpackValidLoaded: false,
+      xpackExtensionsAvailable: false
     }
   },
   getters: {
@@ -78,6 +81,12 @@ export const useAppStore = defineStore('app', {
       }
       this.xpackValidLoaded = true
       this.xpackValid = true
+      try {
+        const response = await xpackModelApi()
+        this.xpackExtensionsAvailable = typeof response?.data === 'boolean'
+      } catch {
+        this.xpackExtensionsAvailable = false
+      }
     },
     async refreshXpackValid() {
       this.xpackValidLoaded = false
