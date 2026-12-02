@@ -4,7 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.dataease.api.email.EmailApi;
 import io.dataease.api.system.vo.SettingItemVO;
-import io.dataease.enterprise.spi.EnterpriseSettings;
+import io.dataease.system.manage.InternalSettings;
 import io.dataease.exception.DEException;
 import io.dataease.exception.ErrorCategory;
 import io.dataease.utils.ConfigurationCredentials;
@@ -31,11 +31,11 @@ public class InternalEmailServer implements EmailApi {
     private static final String PASSWORD = "email.pwd";
     private static final Set<String> KEYS = Set.of("email.host", "email.port", "email.account",
             PASSWORD, "email.from", "email.reci", "email.ssl", "email.tsl");
-    private final EnterpriseSettings settings;
+    private final InternalSettings settings;
     private final InternalManagementAccess access;
     private final ObjectMapper mapper;
 
-    public InternalEmailServer(EnterpriseSettings settings, InternalManagementAccess access, ObjectMapper mapper) {
+    public InternalEmailServer(InternalSettings settings, InternalManagementAccess access, ObjectMapper mapper) {
         this.settings = settings;
         this.access = access;
         this.mapper = mapper;

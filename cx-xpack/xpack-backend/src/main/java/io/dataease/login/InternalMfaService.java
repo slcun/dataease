@@ -8,7 +8,7 @@ import com.google.zxing.client.j2se.MatrixToImageWriter;
 import io.dataease.api.permissions.login.vo.MfaQrVO;
 import io.dataease.auth.vo.MfaItem;
 import io.dataease.auth.vo.TokenVO;
-import io.dataease.enterprise.spi.EnterpriseSettings;
+import io.dataease.system.manage.InternalSettings;
 import io.dataease.exception.DEException;
 import io.dataease.exception.ErrorCategory;
 import io.dataease.system.dao.auto.entity.SysUser;
@@ -36,7 +36,7 @@ public class InternalMfaService {
     private static final Duration LIFETIME = Duration.ofMinutes(5);
     private static final int MAX_PENDING = 4096;
     private static final int MAX_ATTEMPTS = 5;
-    private final EnterpriseSettings settings;
+    private final InternalSettings settings;
     private final ObjectMapper mapper;
     private final SecureRandom random = new SecureRandom();
     private final Base32 base32 = new Base32();
@@ -44,7 +44,7 @@ public class InternalMfaService {
     private final Map<Long, Enrollment> enrollments = new HashMap<>();
     private final Map<Long, AttemptWindow> loginAttempts = new HashMap<>();
 
-    public InternalMfaService(EnterpriseSettings settings, ObjectMapper mapper) {
+    public InternalMfaService(InternalSettings settings, ObjectMapper mapper) {
         this.settings = settings;
         this.mapper = mapper;
     }

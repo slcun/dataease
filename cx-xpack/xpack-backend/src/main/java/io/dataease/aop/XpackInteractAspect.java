@@ -26,7 +26,7 @@ public class XpackInteractAspect {
     private InternalManagementAccess managementAccess;
 
     @Resource
-    private InternalPermissionManage permissionManage;
+    private InternalPermissionManage internalPermissionManage;
 
     @Around("@annotation(io.dataease.license.config.XpackInteract) && execution(public * io.dataease..*(..))")
     public Object around(ProceedingJoinPoint point) throws Throwable {
@@ -42,7 +42,7 @@ public class XpackInteractAspect {
             case "corePermissionManage": {
                 Object[] args = point.getArgs();
                 if (args.length > 0 && args[0] instanceof BusiPerCheckDTO dto) {
-                    return permissionManage.check(dto);
+                    return internalPermissionManage.check(dto);
                 }
                 return point.proceed();
             }

@@ -37,7 +37,7 @@
 
 - 根目录 `mvn install` 用于当前聚合的 SDK 及父 POM；不会自动构建 `core` 和 XPack。
 - 完整核心应用可在依赖就绪后使用 `mvn -f core/pom.xml package -Pstandalone` 或任务所需的其他 Profile；这会触发前端构建及资源处理，不能用作轻量或只读检查。
-- fork 后端局部编译使用 `mvn -f core/pom.xml -pl core-backend -am compile -Pstandalone`，由 Maven 按顺序编译自有企业扩展和核心后端。打包时将 `compile` 替换为 `package`，产物仍是 `core/core-backend/target/CoreApplication.jar`。父 POM、SDK 和所需前端产物需先就绪。
+- fork 后端局部编译使用 `mvn -f core/pom.xml -pl core-backend -am compile -Pstandalone`。与自有增强包联编时选择 `-Pstandalone,cx-xpack`。打包时将 `compile` 替换为 `package`，核心与增强包分别生成 JAR。父 POM、SDK 和所需前端产物需先就绪。
 - `standalone` 默认启用；`desktop` 使用桌面配置；`distributed` 需要相应依赖并排除替补权限代码。以实际 POM 为准，不使用未定义的 Profile。
 - 前端 Maven 当前固定执行 `build:distributed`，不要认为后端 `-Pdesktop` 或 `-Pstandalone` 会自动切换前端模式。
 - 后端 Surefire 当前有显式 `<skip>true</skip>`。普通 `mvn test` 成功不代表测试执行；必须核对有效配置、实际日志和本次生成的测试报告。不要假定添加 `-DskipTests=false` 就能覆盖该配置。

@@ -1,15 +1,15 @@
 package io.dataease.enterprise.migration;
 
-import io.dataease.enterprise.spi.EnterpriseMigrationSupport;
+
 import io.dataease.initSql.Version;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class InternalMenuInit implements EnterpriseSqlBlock {
-    private final EnterpriseMigrationSupport migrations;
+    private final InternalMigrationSupport migrations;
 
-    public InternalMenuInit(EnterpriseMigrationSupport migrations) {
+    public InternalMenuInit(InternalMigrationSupport migrations) {
         this.migrations = migrations;
     }
 

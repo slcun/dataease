@@ -2,16 +2,16 @@ package io.dataease.enterprise.migration;
 
 import io.dataease.initSql.Version;
 import io.dataease.log.dao.auto.entity.SysOperationLog;
-import io.dataease.enterprise.spi.EnterpriseMigrationSupport;
+
 import org.springframework.stereotype.Component;
 
 /** 内部操作日志表迁移。 */
 @Component
 public class InternalLogInit implements EnterpriseSqlBlock {
 
-    private final EnterpriseMigrationSupport schema;
+    private final InternalMigrationSupport schema;
 
-    public InternalLogInit(EnterpriseMigrationSupport schema) {
+    public InternalLogInit(InternalMigrationSupport schema) {
         this.schema = schema;
     }
 

@@ -17,7 +17,7 @@ import io.dataease.api.dingtalk.vo.DingtalkInfoVO;
 import io.dataease.api.lark.vo.LarkGroupVO;
 import io.dataease.auth.vo.TokenVO;
 import io.dataease.exception.DEException;
-import io.dataease.enterprise.spi.EnterpriseSettings;
+import io.dataease.system.manage.InternalSettings;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
 import io.dataease.system.dao.auto.entity.SysUser;
 import io.dataease.system.manage.InternalUserServer;
@@ -59,7 +59,7 @@ public class DingtalkLoginServer implements DingtalkApi {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Resource
-    private EnterpriseSettings enterpriseSettings;
+    private InternalSettings enterpriseSettings;
 
     @Resource
     private InternalUserServer userServer;

@@ -9,7 +9,7 @@ import io.dataease.api.permissions.role.dto.UserRequest;
 import io.dataease.api.system.vo.SettingItemVO;
 import io.dataease.constant.AuthEnum;
 import io.dataease.constant.BusiResourceEnum;
-import io.dataease.enterprise.spi.EnterpriseSettings;
+import io.dataease.system.manage.InternalSettings;
 import io.dataease.exception.DEException;
 import io.dataease.i18n.Translator;
 import io.dataease.license.config.XpackInteract;
@@ -57,7 +57,7 @@ import static org.mockito.Mockito.when;
 class InternalEnterpriseTest {
     @Test
     void emailSettingsMaskAndPreserveStoredPassword() {
-        EnterpriseSettings store = settingsFixture();
+        InternalSettings store = settingsFixture();
         var mail = new InternalEmailServer(store, mock(InternalManagementAccess.class), new ObjectMapper());
         var fields = Map.of("email.host", "smtp.example.test", "email.port", "587",
                 "email.from", "sender@example.test", "email.reci", "recipient@example.test",
@@ -247,8 +247,8 @@ class InternalEnterpriseTest {
         }
     }
 
-    private EnterpriseSettings settingsFixture() {
-        EnterpriseSettings settings = mock(EnterpriseSettings.class);
+    private InternalSettings settingsFixture() {
+        InternalSettings settings = mock(InternalSettings.class);
         Map<String, String> values = new HashMap<>();
         when(settings.find(any())).thenAnswer(call -> Optional.ofNullable(values.get(call.getArgument(0))));
         doAnswer(call -> {

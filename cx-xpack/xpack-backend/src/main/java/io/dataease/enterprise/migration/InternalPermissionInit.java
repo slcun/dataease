@@ -5,7 +5,7 @@ import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.entity.SysRole;
 import io.dataease.system.dao.auto.entity.SysUserRole;
 import io.dataease.utils.IDUtils;
-import io.dataease.enterprise.spi.EnterpriseMigrationSupport;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -13,10 +13,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class InternalPermissionInit implements EnterpriseSqlBlock {
 
-    private final EnterpriseMigrationSupport schema;
+    private final InternalMigrationSupport schema;
     private final JdbcTemplate jdbc;
 
-    public InternalPermissionInit(JdbcTemplate jdbc, EnterpriseMigrationSupport schema) {
+    public InternalPermissionInit(JdbcTemplate jdbc, InternalMigrationSupport schema) {
         this.jdbc = jdbc;
         this.schema = schema;
     }

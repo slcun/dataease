@@ -5,7 +5,7 @@ import io.dataease.login.InternalAuthConfig;
 import io.dataease.login.InternalPasswordUtils;
 import io.dataease.system.dao.auto.entity.SysUser;
 import io.dataease.utils.IDUtils;
-import io.dataease.enterprise.spi.EnterpriseMigrationSupport;
+
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -16,11 +16,11 @@ import java.util.UUID;
 @Component
 public class InternalUserInit implements EnterpriseSqlBlock {
 
-    private final EnterpriseMigrationSupport schema;
+    private final InternalMigrationSupport schema;
     private final JdbcTemplate jdbc;
     private final Environment environment;
 
-    public InternalUserInit(JdbcTemplate jdbc, EnterpriseMigrationSupport schema,
+    public InternalUserInit(JdbcTemplate jdbc, InternalMigrationSupport schema,
                             Environment environment) {
         this.jdbc = jdbc;
         this.environment = environment;

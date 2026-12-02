@@ -2,7 +2,6 @@ package io.dataease.system.manage;
 
 import io.dataease.constant.BusiResourceEnum;
 import io.dataease.constant.LogOT;
-import io.dataease.enterprise.spi.EnterpriseResourceCatalog;
 import io.dataease.exception.DEException;
 import io.dataease.log.manage.InternalLogManage;
 import io.dataease.system.dao.auto.entity.SysResourcePermission;
@@ -28,7 +27,7 @@ public class InternalResourceAuthServer {
     private InternalManagementAccess managementAccess;
 
     @Resource
-    private EnterpriseResourceCatalog resourceCatalog;
+    private InternalResourceCatalog resourceCatalog;
 
     @Resource
     private SysResourcePermissionRepository permissionRepository;
@@ -37,7 +36,7 @@ public class InternalResourceAuthServer {
     private InternalLogManage logManage;
 
     @GetMapping("/resources")
-    public List<EnterpriseResourceCatalog.Visualization> resources() {
+    public List<InternalResourceCatalog.Visualization> resources() {
         managementAccess.requireAdministrator();
         return resourceCatalog.visualizations();
     }
