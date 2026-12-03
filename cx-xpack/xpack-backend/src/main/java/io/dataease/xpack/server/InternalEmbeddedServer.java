@@ -1,5 +1,8 @@
 package io.dataease.xpack.server;
 
+import com.auth0.jwt.JWT;
+import com.auth0.jwt.algorithms.Algorithm;
+import com.auth0.jwt.interfaces.DecodedJWT;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,18 +18,26 @@ import io.dataease.model.KeywordRequest;
 import io.dataease.result.PageResult;
 import io.dataease.system.manage.InternalManagementAccess;
 import io.dataease.system.manage.InternalSettings;
+import io.dataease.system.dao.auto.mapper.SysUserRepository;
+import io.dataease.constant.AuthConstant;
 import io.dataease.utils.EncryptUtils;
 import io.dataease.utils.IDUtils;
+import io.dataease.utils.RsaUtils;
+import io.dataease.utils.ServletUtils;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
 import java.security.SecureRandom;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @RestController
@@ -39,11 +50,18 @@ public class InternalEmbeddedServer implements EmbeddedApi {
     private final InternalSettings settings;
     private final InternalManagementAccess access;
     private final ObjectMapper mapper;
+    private final SysUserRepository users;
+    private final Map<String, Instant> revoked = new LinkedHashMap<>();
+    private final Map<String, Initialized> initialized = new LinkedHashMap<>();
+    private static final Set<String> JWT_RESERVED = Set.of(
+            "appId", "account", "iat", "exp", "nbf", "sub", "iss", "aud", "jti", "dvId");
 
-    public InternalEmbeddedServer(InternalSettings settings, InternalManagementAccess access, ObjectMapper mapper) {
+    public InternalEmbeddedServer(InternalSettings settings, InternalManagementAccess access, ObjectMapper mapper,
+                                  SysUserRepository users) {
         this.settings = settings;
         this.access = access;
         this.mapper = mapper;
+        this.users = users;
     }
 
     @Override
@@ -125,18 +143,76 @@ public class InternalEmbeddedServer implements EmbeddedApi {
     }
 
     @Override
-    public void initIframe(EmbeddedOrigin origin) {
-        throw unavailable();
+    public synchronized void initIframe(EmbeddedOrigin origin) {
+        if (origin == null || origin.getOrigin() == null || origin.getOrigin().length() > 4096) {
+            throw unavailable();
+        }
+        var identity = verify(origin.getToken());
+        String source;
+        try {
+            source = new String(Base64.getDecoder().decode(RsaUtils.decryptStr(origin.getOrigin())),
+                    StandardCharsets.UTF_8);
+            source = origin(source);
+        } catch (RuntimeException e) {
+            throw unavailable();
+        }
+        if (!identity.application().domain().equals(source)) throw unavailable();
+        String signature = identity.jwt().getSignature();
+        initialized.values().removeIf(session -> !session.expires().isAfter(Instant.now()));
+        if (initialized.size() >= 10_000 && !initialized.containsKey(signature)) throw unavailable();
+        initialized.put(signature, new Initialized(source, identity.expires()));
     }
 
     @Override
     public Map<String, Object> getTokenArgs() {
-        throw unavailable();
+        var identity = verify(ServletUtils.getHead(AuthConstant.EMBEDDED_TOKEN_KEY));
+        Map<String, Object> result = new LinkedHashMap<>();
+        identity.jwt().getClaims().forEach((key, claim) -> {
+            if (!JWT_RESERVED.contains(key) && !claim.isNull()) {
+                String text = claim.asString();
+                if (text != null) result.put(key, text);
+            }
+        });
+        return result;
     }
 
     @Override
-    public void logout() {
-        throw unavailable();
+    public synchronized void logout() {
+        var identity = verify(ServletUtils.getHead(AuthConstant.EMBEDDED_TOKEN_KEY));
+        if (revoked.size() >= 10_000) throw unavailable();
+        revoked.put(identity.jwt().getSignature(), identity.expires());
+        initialized.remove(identity.jwt().getSignature());
+    }
+
+    private synchronized EmbeddedIdentity verify(String token) {
+        if (token == null || token.isBlank() || token.length() > 8192) throw unavailable();
+        try {
+            String appId = JWT.decode(token).getClaim("appId").asString();
+            if (appId == null) throw unavailable();
+            Application app = load().values().stream().filter(candidate -> candidate.appId().equals(appId))
+                    .findFirst().orElseThrow(this::unavailable);
+            String secret = EncryptUtils.tryDecryptWithCurrentKey(app.encryptedSecret());
+            if (secret == null || secret.length() < 16) throw unavailable();
+            DecodedJWT jwt = JWT.require(Algorithm.HMAC256(secret))
+                    .withClaim("appId", appId).build().verify(token);
+            Instant now = Instant.now();
+            Instant issued = jwt.getIssuedAt() == null ? null : jwt.getIssuedAt().toInstant();
+            if (issued == null || issued.isAfter(now)) throw unavailable();
+            Instant expires = issued.plusSeconds(600);
+            Instant declared = jwt.getExpiresAt() == null ? null : jwt.getExpiresAt().toInstant();
+            if (declared != null && declared.isBefore(expires)) expires = declared;
+            revoked.values().removeIf(expiry -> !expiry.isAfter(now));
+            if (!expires.isAfter(now) || revoked.containsKey(jwt.getSignature())) throw unavailable();
+            String account = jwt.getClaim("account").asString();
+            if (account == null || account.isBlank()) throw unavailable();
+            var user = users.findByAccountAndDeleteFlagFalse(account).orElseThrow(this::unavailable);
+            if (user.getId() == null || user.getId() == 1L || !Boolean.TRUE.equals(user.getEnable())) {
+                throw unavailable();
+            }
+            return new EmbeddedIdentity(app, jwt, expires, user.getId());
+        } catch (RuntimeException e) {
+            throw unavailable();
+        }
     }
 
     private EmbeddedGridVO toGrid(Application app) {
@@ -224,4 +300,20 @@ public class InternalEmbeddedServer implements EmbeddedApi {
 
     public record Application(long id, String name, String appId, String domain,
                               int secretLength, String encryptedSecret) {}
+
+    Long verifyControlRequest(String token) {
+        return verify(token).uid();
+    }
+
+    synchronized EmbeddedIdentity verifyReadRequest(String token) {
+        var identity = verify(token);
+        var session = initialized.get(identity.jwt().getSignature());
+        if (session == null || !session.expires().isAfter(Instant.now())
+                || !session.domain().equals(identity.application().domain())) throw unavailable();
+        return identity;
+    }
+
+    record EmbeddedIdentity(Application application, DecodedJWT jwt, Instant expires, Long uid) {}
+
+    private record Initialized(String domain, Instant expires) {}
 }

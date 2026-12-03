@@ -23,6 +23,23 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 
 ## 官方契约实现
 
+### 只读仪表板嵌入
+
+在系统设置中创建嵌入式应用，填写宿主页面的来源（协议、主机和端口），
+并为用来嵌入的普通账号授予目标仪表板、依赖数据集和数据源的读取权限。
+宿主后端使用应用密钥签发 HS256 JWT，包含 `appId`、`account`、`iat` 和
+`dvId`。其中 `dvId` 是 CX 扩展的资源绑定字段，建议用字符串传递雪花 ID。
+密钥至少 16 个字符。可设置更早的 `exp`，最长有效期是签发后 10 分钟。
+
+跨域 iframe 沿用上游初始化和 `X-EMBEDDED-TOKEN`。宿主页应验证来自 iframe 的
+消息来源，并用精确的目标来源发送初始化参数。首次握手会核对应用的来源配置。
+会话只允许读取绑定的已发布仪表板和它的已保存图表，不授予写操作、导出或编辑器权限。
+应用密钥不能放在浏览器代码里。
+
+初始化和注销记录保存在当前实例的内存中，当前按单实例部署。重启后页面需要重新初始化，
+旧 Token 最多在其剩余有效期内仍可重新初始化。若需要立刻让某应用的所有 Token 失效，
+请重置其密钥。到期、删除应用或修改应用来源都会使原会话失效。
+
 - `@XpackInteract` 切面（`xpack-backend/.../aop/XpackInteractAspect.java`）：依赖私有制品 `dataease-license-sdk` 中的注解。接管 `deIndexManage`（`/xpackModel` 返回 `true`，令前端 `xpackValid=true`）、`menuApi`（非管理员过滤根级 `/sys-setting`）、`corePermissionManage`（资源权限判定）。其余扩展点保持上游行为。
 - AOP 接入点：`DatasetPreviewAccessAspect`（数据集预览鉴权）、`RootFolderCreateAccessAspect`（根目录建资源校验）。这两处上游无扩展点，core 文件已还原上游，由切面接管。
 - `/xpackComponent` 占位端点（`xpack/server/XpackComponentPlaceholderServer.java`）：`dsPlugins`/`viewPlugins`/`dfPlugins`/`syncPlugins` 返回空数组，`dfPlugin/{type}` 返回 `null`。官方二进制/脚本分发（`contentPlugin`、`pluginStaticInfo`）未实现，历史 `isPlugin` 视图降级到 `nolic`。
