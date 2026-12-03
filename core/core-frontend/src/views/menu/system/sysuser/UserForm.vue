@@ -228,11 +228,10 @@ const edit = uid => {
   variableList()
   loadOrgTree()
 }
-const queryForm = async uid => {
+const queryForm = uid => {
   showLoading()
-  try {
-    const { data } = await queryFormApi(uid)
-    originName.value = data.name
+  queryFormApi(uid).then(res => {
+    originName.value = res.name
     const defaults: UserForm = {
       id: null,
       account: null,
@@ -245,7 +244,7 @@ const queryForm = async uid => {
       variables: [],
       defaultOid: null
     }
-    Object.assign(state.form, defaults, data, { variables: data.variables ?? [] })
+    Object.assign(state.form, defaults, res.data)
     for (let i = 0; i < state.form.variables.length; i++) {
       if (state.form.variables[i].variableType === 'text') {
         valueForVariable(state.form.variables[i].variableId).then(res => {
@@ -256,11 +255,8 @@ const queryForm = async uid => {
     if (state.form.defaultOid) {
       queryRole(state.form.defaultOid)
     }
-  } catch {
-    dialogVisible.value = false
-  } finally {
     closeLoading()
-  }
+  })
 }
 const isIntegerString = str => {
   var pattern = /^[-+]?\d+$/
@@ -446,7 +442,7 @@ const variableList = () => {
     .then(res => {
       state.variableList = res.data
     })
-    .catch(() => undefined)
+    .catch(e => {})
 }
 const disabledOption = item => {
   const ids = state.form.variables.map(variable => {
