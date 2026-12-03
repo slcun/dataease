@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus-secondary'
 import request from '@/config/axios'
 
 const resources = ref<any[]>([])
@@ -35,6 +36,7 @@ const save = async () => {
   const type = resource.type || 'panel'
   const ids = (selected.value[key(resource)] || []).map(Number)
   await request.post({ url: `/internal/resource-auth/grants/${type}/${resource.id}`, data: ids })
+  ElMessage.success('保存成功')
 }
 
 onMounted(() => {
