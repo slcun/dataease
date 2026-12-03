@@ -27,7 +27,7 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 - AOP 接入点：`DatasetPreviewAccessAspect`（数据集预览鉴权）、`RootFolderCreateAccessAspect`（根目录建资源校验）。这两处上游无扩展点，core 文件已还原上游，由切面接管。
 - `/xpackComponent` 占位端点（`xpack/server/XpackComponentPlaceholderServer.java`）：`dsPlugins`/`viewPlugins`/`dfPlugins`/`syncPlugins` 返回空数组，`dfPlugin/{type}` 返回 `null`。官方二进制/脚本分发（`contentPlugin`、`pluginStaticInfo`）未实现，历史 `isPlugin` 视图降级到 `nolic`。
 - `/perSetting/hmac/info`（`xpack/server/XpackHmacSettingServer.java`）：返回 `HmacInfoVO{version:2, enabled:false}`，让 `xpackValid=true` 时前端跳过 HMAC 签名初始化，避免「HMAC 初始化失败」。`/perSetting` 其余端点保持 404，用到时再补。
-- `/cxXpackAvailable`（`xpack/server/XpackAvailabilityServer.java`）：自研增强包探测端点，供钉钉/个人中心等自研入口使用（SDK 白名单已放行）。
+- 行权限空规则 provider（`system/manage/InternalRowPermissionsServer.java`）：`@Component implements RowPermissionsApi`，不暴露 HTTP 端点；`getUserById` 返回非 null 空壳（避免上游无判空调用 NPE），其余返回空规则，使取数 SQL 保持恒真不过滤。
 
 **已知取舍**：`xpackValid=true` 会打开上游约 79 处官方企业 UI 入口，其中多数后端能力尚未实现（阈值/素材/数据填报/PerSetting 等），点击会遇到 404 或空数据。按「用到哪个补哪个」逐步补齐。
 
@@ -42,14 +42,20 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 
 增强包挂载后默认启用自研数据集权限（预览读取校验 + 根目录建资源校验）。显式设置 `dataease.internal.dataset-permissions-enabled=false` 会让这两处回到上游行为。
 
-### 后端 `core-backend`
+**core 后端与 SDK 均与 `upstream/dev-v3` 零差异**：自建 SDK SPI 已全部拆除，`AiAccess`/`PermissionManage` 的反射块也已消除（分别由 `InteractiveAuthApi` 实现和 `RowPermissionsApi` 空规则 provider 替代）。接入全部集中在增强包内。
 
-自建 SDK SPI 已全部拆除。以下两处因上游无扩展点、私有逻辑无法 AOP 拦截，保留反射接入（按 bean 名 `internalPermissionManage` 调用增强包实现，bean 缺失时返回 false 或走上游行为）：
+### 权限边界（重要）
 
-| 文件（`src/main/java/io/dataease/` 下） | 接入内容 | 增强包不在场时 |
+自研用户体系与上游对"管理员"的判定标准不同，同步上游或新增功能时必须核对：
+
+| 维度 | 自研判定 | 上游判定 |
 | --- | --- | --- |
-| `ai/security/identity/AiAccess` | `internalAdmin` 反射 `isDatasetAdministrator` | 仅管理员可用（上游行为） |
-| `dataset/manage/PermissionManage` | 空 provider 兜底反射 `usesInternalDatasetPermissions` | 走上游行权限提供者 |
+| 依据 | **按角色**：查 `sys_user_role` 是否含管理员角色（roleId=1） | **按 uid**：`V3UserUtil.isSysAdmin()` = `uid.equals(1L)`，另有 7 处硬编码 `uid==1` |
+| 适用范围 | 增强包 30 处 `requireAdministrator()`、`canManageSystem()`、资源授权、数据集预览/建资源 AOP、菜单过滤 | 引擎设置页编辑、地图保存、分享管理、AI 组织模式等上游专属分支 |
+
+- **唯一管理员 `admin`**：初始化时固定 `uid=1`（`InternalUserInit`），两套判定都认可。可改密码和基本信息，但**不可删除、禁用、重置密码或剥夺管理员角色**（按 `account="admin"` 保护，与 uid 无关）；内置管理员角色也不可删除。
+- **新建管理员账号**：可指定 `roleIds=[1]`，uid 为雪花 ID。自研功能里是真管理员（30 处管理功能可用），但**不命中上游 `uid==1` 分支**——例如引擎设置页会请求 `/auth/subjectPermission`（该端点未实现，会 404），页面不可编辑。
+- 设计取舍：只保留一个 uid=1 的 `admin` 作为系统超级管理员；其他管理员账号定位为"自研功能管理员"。若需让新管理员也能用上游 `uid==1` 专属功能，需逐项补端点或用 AOP 覆盖那 7 处判断。
 
 ### 前端 `core-frontend`
 
@@ -60,8 +66,9 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 | `views/component/login/DingtalkQr.vue` | 非绑定场景 glob 挂载 `DingtalkOAuthQr.vue` | 走上游二维码 |
 | `views/pages/menu/system/resource-auth/index.vue` | glob 挂载 `@cx-xpack/ResourceAuthorization.vue` | 页面不渲染 |
 | `views/pages/menu/user-center/index.vue` | glob 挂载 `@cx-xpack/user-center/UserCenter.vue` | 上游个人中心页（无 apiKey tab 等自研差异） |
-| `store/modules/app.ts`、`api/plugin.ts` | `/cxXpackAvailable` 探测与 `getAnyXpackValid`，供 9 处自研入口使用 | 探测为 false，自研入口隐藏 |
 | `router/index.ts` | `/user-center` 路由（上游 `UcenterHandler` 硬编码跳转此路径） | 路由存在但页面为上游默认 |
+
+登录探测统一走上游 `/xpackModel`（`xpackValid`），自研入口与官方入口共用该开关；独立探测链路已移除。
 
 ### 尚未迁出的 fork 差异
 
