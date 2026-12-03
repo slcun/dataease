@@ -46,6 +46,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -371,6 +372,16 @@ class InternalEnterpriseTest {
         @XpackInteract("menuApi")
         public void query(List<Object> menus) {
         }
+    }
+
+    @Test
+    void rowPermissionsProviderReturnsEmptyRulesAndNonNullUser() {
+        var provider = new InternalRowPermissionsServer();
+        assertNotNull(provider.getUserById(42L));
+        assertTrue(provider.getUserById(42L).getRoleIds().isEmpty());
+        assertTrue(provider.list(new io.dataease.api.permissions.dataset.dto.DatasetRowPermissionsTreeRequest()).isEmpty());
+        assertTrue(provider.rowPermissions(1L, 1, 10).getRecords().isEmpty());
+        assertEquals(42L, provider.getUserById(42L).getId());
     }
 
     public static class FakeMenu {

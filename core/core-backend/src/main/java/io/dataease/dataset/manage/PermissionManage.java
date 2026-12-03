@@ -239,21 +239,6 @@ public class PermissionManage {
         if (V3UserUtil.isSysAdmin(userId)) {
             return datasetRowPermissions;
         }
-        if (getRowPermissionsApi() == null) {
-            Object internal = io.dataease.utils.CommonBeanFactory.getBean("internalPermissionManage");
-            boolean internalMode = false;
-            if (internal != null) {
-                try {
-                    internalMode = (Boolean) internal.getClass().getMethod("usesInternalDatasetPermissions").invoke(internal);
-                } catch (ReflectiveOperationException e) {
-                    internalMode = false;
-                }
-            }
-            if (internalMode) {
-                return datasetRowPermissions;
-            }
-            throw new IllegalStateException("Row permissions provider is unavailable");
-        }
         UserFormVO userEntity = getRowPermissionsApi().getUserById(userId);
         List<Long> roleIds = userEntity.getRoleIds().stream().map(x -> Long.valueOf(x)).collect(Collectors.toList());
         DatasetRowPermissionsTreeRequest dataSetRowPermissionsDTO = new DatasetRowPermissionsTreeRequest();
