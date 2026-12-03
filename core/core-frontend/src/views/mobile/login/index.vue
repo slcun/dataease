@@ -45,7 +45,7 @@ const mfaRef = ref()
 const showMfa = ref(false)
 const mfaData = ref<MfaData>({ enabled: false, ready: false, uid: '', origin: 0 })
 const loginType = ref('default')
-const showPlatLoginMask = ref(appStore.getAnyXpackValid)
+const showPlatLoginMask = ref(appStore.getXpackValid)
 const checkUsername = value => {
   if (!value) {
     return true
@@ -287,7 +287,7 @@ const loadFail = () => {
     </div>
 
     <MobileHandler
-      v-if="appStore.getAnyXpackValid"
+      v-if="appStore.getXpackValid"
       @switch-type="switchType"
       @to-mfa="toMfa"
       @to-main="toMain"
@@ -300,7 +300,7 @@ const loadFail = () => {
     @call-back="invalidPwdCb"
   />
   <MfaStep
-    v-if="appStore.getAnyXpackValid && showMfa"
+    v-if="appStore.getXpackValid && showMfa"
     ref="mfaRef"
     :mfa-data="mfaData"
     @close="closeMfa"

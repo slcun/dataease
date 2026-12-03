@@ -30,7 +30,6 @@ public class WhitelistUtils {
             "/dataease.svg",
             "/model",
             "/xpackModel",
-            "/cxXpackAvailable",
             "/swagger-resources",
             "/doc.html",
             "/panel.html",

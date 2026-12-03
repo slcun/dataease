@@ -199,7 +199,7 @@ if (!wsCache.get('app.desktop')) {
   </el-popover>
 
   <AboutPage />
-  <UcenterHandler v-if="appStore.getAnyXpackValid" @loaded="xpackLinkLoaded"></UcenterHandler>
+  <UcenterHandler v-if="appStore.getXpackValid" @loaded="xpackLinkLoaded"></UcenterHandler>
 </template>
 
 <style lang="less">
