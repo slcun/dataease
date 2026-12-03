@@ -29,7 +29,7 @@ public class InternalPermissionManage {
     private SysUserRepository userRepository;
     @Resource
     private InternalAiAuthorization internalAiAuthorization;
-    @Value("${dataease.internal.dataset-permissions-enabled:false}")
+    @Value("${dataease.internal.dataset-permissions-enabled:true}")
     private boolean internalDatasetPermissionsEnabled;
 
     public boolean usesInternalDatasetPermissions() {
