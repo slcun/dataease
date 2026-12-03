@@ -129,7 +129,16 @@ export default {
       'element-plus-secondary/es/locale/lang/zh-cn',
       'element-plus-secondary/es/locale/lang/en',
       '@vueuse/core',
-      'axios'
+      'axios',
+      // 懒加载路由携带的依赖：不预构建会触发运行期重新优化并强制整页 reload
+      'node-forge',
+      'xss',
+      'dingtalk-jsapi',
+      '@antv/l7plot/dist/esm',
+      '@codemirror/lang-sql',
+      'codemirror',
+      '@codemirror/commands',
+      '@codemirror/view'
     ]
   }
 }
