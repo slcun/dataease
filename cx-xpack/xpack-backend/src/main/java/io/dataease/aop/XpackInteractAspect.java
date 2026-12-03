@@ -37,9 +37,11 @@ public class XpackInteractAspect {
             return point.proceed();
         }
         switch (interact.value()) {
-            // deIndexManage 表示官方 X-Pack 是否挂载：保持上游 null，避免前端按
-            // "官方企业版全功能可用" 去请求 HMAC 等未实现端点。自研入口改用
-            // /cxXpackAvailable 探测。
+            // deIndexManage 表示官方 X-Pack 可用：返回 true 让上游企业版 UI 壳启用。
+            // 企业端点按"用到再补"逐步实现：当前仅 HMAC info 返回安全默认，
+            // 其余官方能力（阈值/素材/填报等）暂为 404。
+            case "deIndexManage":
+                return Boolean.TRUE;
             case "corePermissionManage": {
                 Object[] args = point.getArgs();
                 if (args.length > 0 && args[0] instanceof BusiPerCheckDTO dto) {

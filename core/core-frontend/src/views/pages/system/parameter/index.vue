@@ -10,10 +10,10 @@
       <map-setting v-if="activeName === 'map'" />
       <basic-info v-if="activeName === 'basic'" />
       <engine-info v-if="activeName === 'engine'" />
-      <Email v-if="appStore.getAnyXpackValid && activeName === 'email'" />
+      <Email v-if="appStore.getXpackValid && activeName === 'email'" />
     </div>
   </div>
-  <EmailHandler v-if="appStore.getAnyXpackValid" @loaded="addTable" />
+  <EmailHandler v-if="appStore.getXpackValid" @loaded="addTable" />
 </template>
 
 <script lang="ts" setup>
