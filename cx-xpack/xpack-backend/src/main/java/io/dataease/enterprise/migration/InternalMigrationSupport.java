@@ -134,6 +134,10 @@ public class InternalMigrationSupport {
      * 占用则终止迁移，保留原记录。
      */
     public void upsertSystemMenu(long id, String name, String component, String path, int sort, String icon) {
+        upsertMenu(id, 15L, name, component, path, sort, icon);
+    }
+
+    public void upsertMenu(long id, long parent, String name, String component, String path, int sort, String icon) {
         CoreMenu menu = entityManager.find(CoreMenu.class, id);
         if (menu != null) {
             if (!Objects.equals(menu.getName(), name) || !Objects.equals(menu.getComponent(), component)) {
@@ -146,7 +150,7 @@ public class InternalMigrationSupport {
         }
         menu = new CoreMenu();
         menu.setId(id);
-        menu.setPid(15L);
+        menu.setPid(parent);
         menu.setType(2);
         menu.setName(name);
         menu.setComponent(component);
