@@ -5,3 +5,11 @@
 *.xml linguist-language=Java
 *.css linguist-language=Java
 *.ts linguist-language=Java
+
+# 前端源码统一 LF：core.autocrlf=true 会把 checkout 的文件变成 CRLF，
+# 但 Prettier/vite-plugin-eslint 要求 LF，dev server 会报 Delete ␍ 错误。
+core/core-frontend/** text eol=lf
+core/core-frontend/*.ts text eol=lf
+core/core-frontend/*.js text eol=lf
+core/core-frontend/*.json text eol=lf
+core/core-frontend/*.html text eol=lf
