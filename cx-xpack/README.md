@@ -31,6 +31,17 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 
 **已知取舍**：`xpackValid=true` 会打开上游约 79 处官方企业 UI 入口，其中多数后端能力尚未实现（阈值/素材/数据填报/PerSetting 等），点击会遇到 404 或空数据。按「用到哪个补哪个」逐步补齐。
 
+### 已知空缺（暂不实现，有意留白）
+
+以下能力上游契约存在（SDK 接口 + 前端入口均在上游 core），但增强包未实现配置管理端，点击相关入口会 404。core 前端保持零差异，不做入口隐藏/替换：
+
+| 空缺 | 上游入口 | 契约 | 404 端点 | 备注 |
+| --- | --- | --- | --- | --- |
+| 数据集行权限配置 | 数据集详情「行权限」tab | `RowPermissionsApi`（已有空规则 Bean，仅供取数链路） | `GET /dataset/rowPermissions/pager/...` 等 | `InternalRowPermissionsServer` 故意不加 `@RestController`：无规则存储与消费语义，配置界面只会是摆设 |
+| 数据集列权限配置 | 数据集详情「列权限」tab | `ColumnPermissionsApi` | `GET /dataset/columnPermissions/pager/...` 等 | 同上，`ColumnPermissionsApi` 无任何实现 |
+
+实现这两项需要：规则存储表、授权主体树（复用 `subjectTree`）、取数 SQL 拼接消费链，是一个完整子系统；待实际需要时再按上游 `ColumnPermissionsApi`/`RowPermissionsApi` 契约补齐（含把 `InternalRowPermissionsServer` 升级为 `@RestController`）。在补齐之前，这两个 tab 属「可见但不可用」。
+
 钉钉登录与资源授权页面因未实现官方加密插件协议，仍通过 Vite alias + `import.meta.glob` 挂在 core 中，源码不在时回退为上游行为。
 
 - `xpack-backend/` 承载增强包后端，由本目录的 Maven 聚合 POM 构建。
