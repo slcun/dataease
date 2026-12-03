@@ -41,7 +41,9 @@ public class InternalUserInit implements EnterpriseSqlBlock {
         if (jdbc.queryForObject("select count(*) from sys_user where account = 'admin'", Long.class) == 0L) {
             jdbc.update("insert into sys_user(id,account,name,pwd_hash,enable,language,oid,create_time,delete_flag) "
                             + "values (?,?,?,?,?,?,?,?,?)",
-                    IDUtils.snowID(), "admin", "管理员",
+                    // 固定 uid=1：上游 V3UserUtil.isSysAdmin 与多处硬编码均按 uid==1 判定管理员，
+                    // 与官方企业版保持同一约定，无需靠额外端点兼容自研雪花 ID。
+                    1L, "admin", "管理员",
                     InternalPasswordUtils.hash(adminPassword()), true, "zh-CN", 1L,
                     System.currentTimeMillis(), false);
         }
