@@ -71,3 +71,5 @@ docs/ai/*
 .codex/**/output/
 .reasonix/
 reasonix.toml
+.codebuddy/
+.codegraph/
