@@ -18,12 +18,17 @@ import io.dataease.model.BusiNodeRequest;
 import io.dataease.model.BusiNodeVO;
 import io.dataease.model.ExportTaskDTO;
 import io.dataease.permission.util.V3UserUtil;
-import io.dataease.utils.CommonBeanFactory;
+import io.dataease.system.dao.auto.entity.SysResourcePermission;
+import io.dataease.system.dao.auto.entity.SysUserRole;
+import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
+import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * InteractiveAuthApi 内部实现。
@@ -40,10 +45,15 @@ public class InternalAuthApiServer implements InteractiveAuthApi {
 
     private final InternalPermissionManage permissions;
     private final InternalAiAuthorization aiAuthorization;
+    private final SysUserRoleRepository userRoleRepository;
+    private final SysResourcePermissionRepository permissionRepository;
 
-    public InternalAuthApiServer(InternalPermissionManage permissions, InternalAiAuthorization aiAuthorization) {
+    public InternalAuthApiServer(InternalPermissionManage permissions, InternalAiAuthorization aiAuthorization,
+                                 SysUserRoleRepository userRoleRepository, SysResourcePermissionRepository permissionRepository) {
         this.permissions = permissions;
         this.aiAuthorization = aiAuthorization;
+        this.userRoleRepository = userRoleRepository;
+        this.permissionRepository = permissionRepository;
     }
 
     // ---------- AI 判定（替代 AiAccess 内部管理员反射块） ----------
@@ -121,10 +131,21 @@ public class InternalAuthApiServer implements InteractiveAuthApi {
 
     @Override
     public void checkShareAuth(Long uid, BusiPerCheckDTO checkDTO) {
-        // 分享创建者校验：按显式 uid 判定，内管放行。
-        // 不安装为请求身份（避免污染当前调用方上下文）。
-        if (!isInternalAdmin(uid)) {
-            throw new UnsupportedOperationException("Share authorization unavailable");
+        // 分享创建者校验：按显式 uid 判定，不安装为请求身份（避免污染当前调用方上下文）。
+        // 管理员或对该资源有显式授权的角色放行；无授权记录即拒绝（fail-closed）。
+        if (uid == null || checkDTO == null) {
+            throw denied();
+        }
+        if (isInternalAdmin(uid)) {
+            return;
+        }
+        Set<Long> roleIds = userRoleRepository.findByUserId(uid).stream()
+                .map(SysUserRole::getRoleId).collect(Collectors.toSet());
+        List<SysResourcePermission> grants = permissionRepository
+                .findByResourceIdAndResourceType(checkDTO.getId(), checkDTO.getBusiEnum().getFlag());
+        boolean allowed = grants.stream().anyMatch(grant -> roleIds.contains(grant.getRoleId()));
+        if (!allowed) {
+            throw denied();
         }
     }
 

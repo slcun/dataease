@@ -388,7 +388,9 @@ class InternalEnterpriseTest {
     void authApiServerProvidesNonDenyingDefaults() {
         var permissions = mock(InternalPermissionManage.class);
         var ai = mock(InternalAiAuthorization.class);
-        var api = new InternalAuthApiServer(permissions, ai);
+        var api = new InternalAuthApiServer(permissions, ai,
+                mock(io.dataease.system.dao.auto.mapper.SysUserRoleRepository.class),
+                mock(io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository.class));
         assertTrue(api.menuIds().contains(io.dataease.constant.AuthResourceEnum.SYS_PARAM.getMenuId()));
         assertNotNull(api.queryAuth(1L));
         assertEquals(9, api.queryAuth(1L).getWeight());
