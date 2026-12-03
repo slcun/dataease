@@ -29,18 +29,49 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 - `/perSetting/hmac/info`（`xpack/server/XpackHmacSettingServer.java`）：返回 `HmacInfoVO{version:2, enabled:false}`，让 `xpackValid=true` 时前端跳过 HMAC 签名初始化，避免「HMAC 初始化失败」。`/perSetting` 其余端点保持 404，用到时再补。
 - 行权限空规则 provider（`system/manage/InternalRowPermissionsServer.java`）：`@Component implements RowPermissionsApi`，不暴露 HTTP 端点；`getUserById` 返回非 null 空壳（避免上游无判空调用 NPE），其余返回空规则，使取数 SQL 保持恒真不过滤。
 
-**已知取舍**：`xpackValid=true` 会打开上游约 79 处官方企业 UI 入口，其中多数后端能力尚未实现（阈值/素材/数据填报/PerSetting 等），点击会遇到 404 或空数据。按「用到哪个补哪个」逐步补齐。
+**已知取舍**：`xpackValid=true` 会打开上游全部官方企业 UI 入口，其中多数后端能力尚未实现，点击会遇到 404 或空数据。按「用到哪个补哪个」逐步补齐，完整清单见下节。
 
 ### 已知空缺（暂不实现，有意留白）
 
-以下能力上游契约存在（SDK 接口 + 前端入口均在上游 core），但增强包未实现配置管理端，点击相关入口会 404。core 前端保持零差异，不做入口隐藏/替换：
+梳理基准（2026-12-03）：上游 `@XpackInteract` 扩展点 20 个，切面接管 3 个；SDK 企业契约约 90+ 端点，自研实现约 30+；前端 `getXpackValid` 消费 46 个文件。core 前端保持零差异，不做入口隐藏/替换。
+
+#### A. 前端入口可见、点击 404（配置管理端未实现）
 
 | 空缺 | 上游入口 | 契约 | 404 端点 | 备注 |
 | --- | --- | --- | --- | --- |
-| 数据集行权限配置 | 数据集详情「行权限」tab | `RowPermissionsApi`（已有空规则 Bean，仅供取数链路） | `GET /dataset/rowPermissions/pager/...` 等 | `InternalRowPermissionsServer` 故意不加 `@RestController`：无规则存储与消费语义，配置界面只会是摆设 |
-| 数据集列权限配置 | 数据集详情「列权限」tab | `ColumnPermissionsApi` | `GET /dataset/columnPermissions/pager/...` 等 | 同上，`ColumnPermissionsApi` 无任何实现 |
+| 数据集行权限配置 | 数据集详情「行权限」tab | `RowPermissionsApi`（7 端点；已有空规则 Bean 仅供取数链路） | `GET /dataset/rowPermissions/pager/...` 等 | `InternalRowPermissionsServer` 故意不加 `@RestController`：无规则存储与消费语义，配置界面只会是摆设 |
+| 数据集列权限配置 | 数据集详情「列权限」tab | `ColumnPermissionsApi`（4 端点） | `GET /dataset/columnPermissions/pager/...` 等 | 无任何实现，同上 |
 
-实现这两项需要：规则存储表、授权主体树（复用 `subjectTree`）、取数 SQL 拼接消费链，是一个完整子系统；待实际需要时再按上游 `ColumnPermissionsApi`/`RowPermissionsApi` 契约补齐（含把 `InternalRowPermissionsServer` 升级为 `@RestController`）。在补齐之前，这两个 tab 属「可见但不可用」。
+实现这两项需要：规则存储表、授权主体树（复用 `subjectTree`）、取数 SQL 拼接消费链，是一个完整子系统；补齐时把 `InternalRowPermissionsServer` 升级为 `@RestController` 并新增 `ColumnPermissionsApi` 实现。在补齐之前，这两个 tab 属「可见但不可用」。
+
+#### B. 前端入口可见、后端无实现（未逐项记录 404，与 A 同性质）
+
+| 功能 | 上游入口 | 契约 / 扩展点 | 说明 |
+| --- | --- | --- | --- |
+| 统一认证（LDAP/CAS/OIDC/SAML2/OAuth2） | 系统设置「平台对接-认证设置」 | `XpackAuthenticationApi`、`XpackSaml2Api`、`XpackOauth2Api` | 仅钉钉登录有自研实现；企业认证协议均未实现 |
+| 飞书 / 企业微信登录 | 平台对接（lark/larksuite/wecom） | `larkManage` 扩展点 | 钉钉之外的平台对接均未实现 |
+| 外观设置（登录页定制） | 系统设置「外观设置」 | `XpackAppearanceApi`（3 端点） | 登录页品牌定制能力 |
+| 安全设置（HMAC 完整配置、MFA 企业策略） | 系统设置「安全设置」 | `PerSettingApi`（11 端点，仅 hmac/info 占位） | MFA 自研版有基础实现，企业级策略未实现 |
+| 插件管理 | 系统设置「插件管理」 | `PluginApi` | 插件上传/安装/依赖确认 |
+| 数据填报 | 数据菜单「数据填报」 | `DataFillingApi`、`dataFillingTaskExecutor` 扩展点 | 填报表单、任务、提交日志完整子系统 |
+| 定时报告 | 系统菜单「定时报告」 | `xpackTaskExecutor` 扩展点 | 报告任务调度与分发 |
+| 消息中心 | 站内消息入口 | `msgCenterServer` 扩展点 | 站内通知/消息 |
+| 导出中心 | 仪表板/图表导出窗口 | `exportCenter` 扩展点 | 企业级导出任务队列（社区版有简化导出） |
+| 嵌入式集成 | 系统设置「嵌入式」+ 个人中心 API Key | `EmbeddedApi`（11 端点）、`ApiKeyApi`（4 端点） | 嵌入式密钥与集成管理；个人中心 apiKey tab 因此空缺 |
+| 数据同步企业增强 | 数据源同步任务 | `dataSyncTaskExecutor`、`syncDatasourceStatus` 扩展点 | 同步调度企业分支 |
+
+#### C. 取数/树构建链静默降级（无 UI 报错，行为等同上游社区版）
+
+| 扩展点 | 上游使用处数 | 未接管时行为 |
+| --- | --- | --- |
+| `authResourceTree` / `datasourceResourceTree` / `visualizationResourceTree` | 5 / 8 / 5 | 资源树不按权限裁剪，普通用户可见全量树（配合资源可见性 fail-closed，访问仍被拒，但树不隐藏） |
+| `perFilterManage` / `perFilterShareManage` | 2 / 1 | 可视化层高级行级过滤不生效 |
+| `chartViewManage` | 4 | 图表企业分支（导出增强等）走社区版路径 |
+| `coreUserManage` / `dataVisualizationServer` | 各 1 | 用户/资源操作的企业分支走社区版路径 |
+
+#### D. 已实现对照
+
+官方 X-Pack 契约中以下部分已由自研实现：`deIndexManage`/`menuApi`/`corePermissionManage` 扩展点、`InteractiveAuthApi`（在用端点）、`LogApi`、`EmailApi`、`OrgApi`（自研组织）、钉钉登录（`DingtalkApi`）、`V3AuthTemplate`（分享校验）、行权限空规则（运行时）、`xpackComponent`/`hmac` 占位。
 
 钉钉登录与资源授权页面因未实现官方加密插件协议，仍通过 Vite alias + `import.meta.glob` 挂在 core 中，源码不在时回退为上游行为。
 
