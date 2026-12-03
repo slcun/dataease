@@ -122,10 +122,14 @@ public class InternalAppearanceServer implements XpackAppearanceApi {
     }
 
     @Override
-    public ResponseEntity<byte[]> image(String imageId) {
+    @org.springframework.web.bind.annotation.GetMapping(value = "/image/{imageId}",
+            produces = {"image/jpeg", "image/png", "image/gif", "image/svg+xml"})
+    public ResponseEntity<byte[]> image(
+            @org.springframework.web.bind.annotation.PathVariable("imageId") String imageId) {
         return current.images().values().stream().filter(picture -> picture.id().equals(imageId))
                 .findFirst().map(picture -> ResponseEntity.ok()
                         .header("X-Content-Type-Options", "nosniff")
+                        .header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
                         .contentType(MediaType.parseMediaType(picture.contentType()))
                         .body(picture.bytes()))
                 .orElseGet(() -> ResponseEntity.notFound().build());
@@ -148,7 +152,36 @@ public class InternalAppearanceServer implements XpackAppearanceApi {
         if (bytes.length >= 3 && java.util.HexFormat.of().formatHex(bytes, 0, 3).equals("ffd8ff")) {
             return MediaType.IMAGE_JPEG_VALUE;
         }
+        if (bytes.length >= 6) {
+            String header = new String(bytes, 0, 6, java.nio.charset.StandardCharsets.US_ASCII);
+            if ("GIF87a".equals(header) || "GIF89a".equals(header)) return MediaType.IMAGE_GIF_VALUE;
+        }
+        if (isSvg(bytes)) return "image/svg+xml";
         throw invalid();
+    }
+
+    private boolean isSvg(byte[] bytes) {
+        try {
+            var factory = javax.xml.stream.XMLInputFactory.newFactory();
+            factory.setProperty(javax.xml.stream.XMLInputFactory.SUPPORT_DTD, false);
+            factory.setProperty(javax.xml.stream.XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+            var reader = factory.createXMLStreamReader(new java.io.ByteArrayInputStream(bytes));
+            try {
+                while (reader.hasNext()) {
+                    int event = reader.next();
+                    if (event == javax.xml.stream.XMLStreamConstants.DTD) return false;
+                    if (event == javax.xml.stream.XMLStreamConstants.START_ELEMENT) {
+                        return "svg".equals(reader.getLocalName())
+                                && "http://www.w3.org/2000/svg".equals(reader.getNamespaceURI());
+                    }
+                }
+            } finally {
+                reader.close();
+            }
+        } catch (javax.xml.stream.XMLStreamException e) {
+            return false;
+        }
+        return false;
     }
 
     private DEException invalid() {

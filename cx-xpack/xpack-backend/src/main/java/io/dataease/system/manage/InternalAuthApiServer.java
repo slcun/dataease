@@ -24,7 +24,6 @@ import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import org.springframework.stereotype.Component;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -83,10 +82,9 @@ public class InternalAuthApiServer implements InteractiveAuthApi {
 
     @Override
     public List<Long> menuIds() {
-        // MapManage:165 会 contains(SYS_PARAM.menuId)；管理员放行返回全集
-        List<Long> ids = new ArrayList<>();
-        ids.add(AuthResourceEnum.SYS_PARAM.getMenuId());
-        return ids;
+        Long uid = V3UserUtil.getUid();
+        return V3UserUtil.getLink() == null && permissions.isActiveUser(uid) && uid == BUILTIN_ADMIN_ID
+                ? List.of(AuthResourceEnum.SYS_PARAM.getMenuId()) : List.of();
     }
 
     @Override
@@ -105,7 +103,17 @@ public class InternalAuthApiServer implements InteractiveAuthApi {
 
     @Override
     public PermissionValVO queryAuth(Long id) {
-        return new PermissionValVO(FULL_WEIGHT, 0);
+        Long uid = V3UserUtil.getUid();
+        if (!permissions.isActiveUser(uid) || V3UserUtil.getLink() != null) {
+            return new PermissionValVO(0, 0);
+        }
+        if (uid == BUILTIN_ADMIN_ID) {
+            return new PermissionValVO(FULL_WEIGHT, 0);
+        }
+        boolean readable = java.util.stream.Stream.of(BusiResourceEnum.PANEL, BusiResourceEnum.SCREEN,
+                        BusiResourceEnum.SPREADSHEET)
+                .anyMatch(type -> permissions.check(new BusiPerCheckDTO(id, type, AuthEnum.READ)));
+        return new PermissionValVO(readable ? AuthEnum.READ.getWeight() : 0, 0);
     }
 
     @Override

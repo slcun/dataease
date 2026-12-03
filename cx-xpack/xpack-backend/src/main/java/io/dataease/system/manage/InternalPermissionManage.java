@@ -1,6 +1,7 @@
 package io.dataease.system.manage;
 
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
+import io.dataease.constant.AuthEnum;
 import io.dataease.permission.util.V3UserUtil;
 import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.entity.SysUserRole;
@@ -55,11 +56,15 @@ public class InternalPermissionManage {
             return false;
         }
         Long uid = V3UserUtil.getUid();
-        if (uid == null) {
+        if (!isActiveUser(uid)) {
             return false;
         }
         if (uid == 1L) {
             return true;
+        }
+        // The internal grant table records visibility only.
+        if (dto.getAuthEnum() != AuthEnum.READ) {
+            return false;
         }
         List<SysResourcePermission> grants = permissionRepository
                 .findByResourceIdAndResourceType(dto.getId(), dto.getBusiEnum().getFlag());
