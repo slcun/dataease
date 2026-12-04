@@ -65,6 +65,17 @@ public class XpackInteractAspect {
             }
             case "menuApi": {
                 if (managementAccess.canManageSystem()) {
+                    // 管理员使用系统设置下的 9003「权限配置」；顶层 9019 是给无系统设置
+                    // 入口但有转授权能力的非管理员用的，管理员可见会造成两个重复入口。
+                    Object[] args = point.getArgs();
+                    if (args != null && args.length > 0 && args[0] instanceof List<?> raw
+                            && raw.stream().anyMatch(menu -> menu instanceof MenuVO m
+                            && m.getId() != null && m.getId() == InternalAccessPolicyServer.DELEGATION_MENU)) {
+                        args[0] = raw.stream().filter(menu -> !(menu instanceof MenuVO m)
+                                || m.getId() == null
+                                || m.getId() != InternalAccessPolicyServer.DELEGATION_MENU).toList();
+                        return point.proceed(args);
+                    }
                     return point.proceed();
                 }
                 Object[] args = point.getArgs();
