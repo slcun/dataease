@@ -52,9 +52,6 @@ const tabs = [
     value: 'apiKey'
   }
 ]
-if (props.internal) {
-  tabs.pop()
-}
 if (inPlatformClient.value) {
   tabs.splice(1, 1)
 }
@@ -248,17 +245,15 @@ const saved = () => {
 }
 
 const switchTab = (index: number) => {
-  if (props.internal) {
-    activeTab.value = index === 2 && !inPlatformClient.value ? 'updatePwd' : 'info'
-    return
-  }
   if (index) {
     const tabNames = ['info', 'updatePwd', 'apiKey']
     if (inPlatformClient.value && index !== 1) {
       activeTab.value = 'apiKey'
     } else {
-      activeTab.value = tabNames[index - 1]
+      activeTab.value = tabNames[index - 1] || 'info'
     }
+  } else {
+    activeTab.value = 'info'
   }
 }
 
