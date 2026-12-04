@@ -64,37 +64,31 @@ public class XpackInteractAspect {
                 return point.proceed();
             }
             case "menuApi": {
-                if (managementAccess.canManageSystem()) {
-                    // 管理员使用系统设置下的 9003「权限配置」；顶层 9019 是给无系统设置
-                    // 入口但有转授权能力的非管理员用的，管理员可见会造成两个重复入口。
-                    Object[] args = point.getArgs();
-                    if (args != null && args.length > 0 && args[0] instanceof List<?> raw
-                            && raw.stream().anyMatch(menu -> menu instanceof MenuVO m
-                            && m.getId() != null && m.getId() == InternalAccessPolicyServer.DELEGATION_MENU)) {
-                        args[0] = raw.stream().filter(menu -> !(menu instanceof MenuVO m)
-                                || m.getId() == null
-                                || m.getId() != InternalAccessPolicyServer.DELEGATION_MENU).toList();
-                        return point.proceed(args);
-                    }
-                    return point.proceed();
-                }
+                boolean admin = managementAccess.canManageSystem();
                 Object[] args = point.getArgs();
-                if (args.length == 0 || !(args[0] instanceof List<?> menus)) {
-                    return point.proceed();
+                if (!admin && args.length > 0 && args[0] instanceof List<?> menus) {
+                    args[0] = menus.stream().filter(menu -> !isRootSysSetting(menu)).toList();
                 }
-                args[0] = menus.stream().filter(menu -> !isRootSysSetting(menu)).toList();
-                Object filtered = point.proceed(args);
+                Object result = point.proceed(args);
+                if (!(result instanceof List<?> routes)) return result;
                 Long uid = V3UserUtil.getUid();
-                if (uid == null || !internalPermissionManage.isActiveUser(uid)
-                        || !(filtered instanceof List<?> routes)) return filtered;
+                if (admin || uid == null || !internalPermissionManage.isActiveUser(uid)) {
+                    return routes.stream().filter(route -> !isDelegationRoute(route)).toList();
+                }
                 var roles = internalPermissionManage.roleIds(uid);
                 var allowed = accessPolicy.allowedMenus(uid, roles, InternalAccessPolicyServer.PERSONAL_MENUS);
                 boolean delegate = V3UserUtil.getLink() == null && !V3UserUtil.getProxy().isProxy()
                         && !io.dataease.utils.ServletUtils.isEmbeddedRequest() && accessPolicy.canDelegateAny(uid, roles);
-                return routes.stream().filter(route -> !(route instanceof MenuVO menu)
-                        || menu.getId() == null || (menu.getId() == InternalAccessPolicyServer.DELEGATION_MENU
-                        ? delegate : !InternalAccessPolicyServer.PERSONAL_MENUS.contains(menu.getId())
-                            || allowed.contains(menu.getId()))).toList();
+                return routes.stream().filter(route -> {
+                    if (!(route instanceof MenuVO menu) || menu.getId() == null) return true;
+                    if (isDelegationRoute(menu)) {
+                        // Keep the authorized route available without a top navigation item.
+                        menu.setHidden(true);
+                        return delegate;
+                    }
+                    return !InternalAccessPolicyServer.PERSONAL_MENUS.contains(menu.getId())
+                            || allowed.contains(menu.getId());
+                }).toList();
             }
             case "perSetting": {
                 if ("saveBasic".equals(method.getName()) && point.getArgs().length == 1) {
@@ -117,6 +111,11 @@ public class XpackInteractAspect {
             default:
                 return point.proceed();
         }
+    }
+
+    private boolean isDelegationRoute(Object route) {
+        return route instanceof MenuVO menu
+                && Long.valueOf(InternalAccessPolicyServer.DELEGATION_MENU).equals(menu.getId());
     }
 
     private boolean isRootSysSetting(Object menu) {
