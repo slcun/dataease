@@ -1,4 +1,5 @@
 import request from '@/config/axios'
+import type { SqlOutputEvidence } from '@/api/dataset'
 
 export interface AiConversationResource {
   id: string
@@ -22,6 +23,7 @@ export interface AiCalcFieldDraft {
   currentExpression?: string
   preserveType?: boolean
   fieldId: string
+  sqlOutputEvidence?: Record<string, SqlOutputEvidence>
   dataset: {
     id: string | null
     pid: string
@@ -40,12 +42,18 @@ export interface AiCalcFieldSuggestion {
     | 'DETAIL_PASS'
     | 'NO_PREVIEW_ROWS'
     | 'AGGREGATE_PLACEHOLDER'
+    | 'MANUAL_VALIDATION_REQUIRED'
     | 'INVALID'
     | 'PREVIEW_FAILED'
+  function?: string | null
   reason?:
+    | 'unsupported_formula_function'
     | 'invalid_formula'
     | 'formula_execution_failed'
     | 'dataset_preview_failed'
+    | 'preview_authentication_failed'
+    | 'preview_permission_denied'
+    | 'preview_connection_failed'
     | 'preview_unavailable'
     | 'no_preview_rows'
     | ''
@@ -166,6 +174,7 @@ export interface AiSqlTableEvidence {
   }[]
 }
 export interface AiAssistanceResult {
+  candidateId?: string
   evidence?: AiSqlTableEvidence[] | null
   calcField?: AiCalcFieldSuggestion
   type: 'EXPLANATION' | 'SQL_SUGGESTION' | 'CALC_FIELD_SUGGESTION'
@@ -191,6 +200,7 @@ export interface AiConversationEvents {
   status: AiConversationExecution['status']
   cursor: number
   result?: AiAssistanceResult
+  suggestions?: AiAssistanceResult[]
   taskId?: string
   attemptId?: string
   attemptNumber?: number
@@ -202,12 +212,15 @@ export interface AiConversationEvents {
     type: string
     text?: string
     error?: string
+    modelRequests?: number
+    maxModelRequests?: number
     tool?: AiConversationTool
   }[]
 }
 export interface AiGenerationBasis {
   kind: 'DRAFT' | 'SUGGESTION' | 'MANUAL_PREVIEW' | 'NONE'
   number?: number
+  candidateNumber?: number
   matchesDraft: boolean
 }
 export const startConversationExecution = (
@@ -292,12 +305,13 @@ export const checkSqlApplication = (
   execution: string,
   contextVersion: string,
   draftVersion: string,
-  targetResourceId?: string
+  targetResourceId?: string,
+  candidateId?: string
 ) =>
   data<AiAssistanceResult>(
     request.post({
       url: `/ai/conversations/${id}/executions/${execution}/check-application`,
-      data: { contextVersion, draftVersion, targetResourceId },
+      data: { contextVersion, draftVersion, targetResourceId, candidateId },
       handleErrorLocally: true
     })
   )

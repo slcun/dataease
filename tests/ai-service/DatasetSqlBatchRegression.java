@@ -1,6 +1,9 @@
 package io.dataease.ai;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.dataease.ai.configuration.AiConfigurationManage;
+import io.dataease.api.ai.config.AiConfigDtos.Recovery;
+import io.dataease.api.ai.config.AiConfigDtos.SettingsChange;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -46,7 +49,7 @@ final class DatasetSqlBatchRegression {
             case "batch-read" -> List.of(FIELDS, GUIDE);
             case "batch-early", "batch-resubmit" -> List.of(OFFER, FIELDS);
             case "batch-correct" -> List.of(INVALID_FIELDS, GUIDE);
-            case "batch-reuse-executed" -> List.of(FIELDS, GUIDE);
+            case "batch-reuse-executed", "batch-reuse-malformed" -> List.of(FIELDS, GUIDE);
             case "batch-stop" -> List.of(REGISTERED, PHYSICAL, GUIDE);
             case "batch-duplicate-id" -> List.of(FIELDS, new Call(FIELDS.id(), GUIDE.name(), GUIDE.key(), GUIDE.value()));
             default -> throw new IllegalArgumentException(mode);
@@ -56,6 +59,27 @@ final class DatasetSqlBatchRegression {
     static String respond(String mode, JsonNode body) throws Exception {
         var messages = body.path("messages");
         var last = messages.get(messages.size() - 1);
+        if ("batch-table-scope".equals(mode)) {
+            if ("user".equals(last.path("role").asText()))
+                return call("outside", FIELDS.name(), JSON.writeValueAsString(Map.of("table", "\"other\".\"per_user\"")));
+            if ("outside".equals(last.path("tool_call_id").asText()))
+                return call(FIELDS.id(), FIELDS.name(), FIELDS.arguments());
+            return frame(Map.of("content", "已核对当前数据源的字段。"), "stop");
+        }
+        if (Set.of("batch-budget-proposal", "batch-budget-retry-candidate").contains(mode)) return call(OFFER.id(), OFFER.name(), OFFER.arguments());
+        if ("batch-budget-read".equals(mode)) return fragments(List.of(GUIDE));
+        if (mode.startsWith("batch-budget-")) return frame(Map.of("content", "已完成。"), "stop");
+        if ("batch-twelve-reads".equals(mode)) {
+            int prior = messages.findValues("tool_call_id").size();
+            if (prior < 12) {
+                var searches = new ArrayList<Call>();
+                for (int i = prior; i < prior + 6; i++)
+                    searches.add(new Call("read-" + i, "search_registered_tables", "terms", "catalog-term-" + i));
+                return fragments(searches);
+            }
+            if (prior == 12) return call(OFFER.id(), OFFER.name(), OFFER.arguments());
+            return frame(Map.of("content", "SQL 已准备好。"), "stop");
+        }
         if ("user".equals(last.path("role").asText())) {
             if ("batch-history".equals(mode)) return lookupStep("1.1", "*");
             return fragments(calls(mode));
@@ -67,6 +91,8 @@ final class DatasetSqlBatchRegression {
             return call(FIELDS.id(), FIELDS.name(), FIELDS.arguments());
         if ("batch-reuse-executed".equals(mode) && GUIDE.id().equals(lastId))
             return call(FIELDS.id(), PHYSICAL.name(), PHYSICAL.arguments());
+        if ("batch-reuse-malformed".equals(mode) && GUIDE.id().equals(lastId))
+            return call(FIELDS.id(), FIELDS.name(), "{}");
         return frame(Map.of("content", "已核对本轮工具结果。"), "stop");
     }
 
@@ -74,6 +100,86 @@ final class DatasetSqlBatchRegression {
         return JSON.readTree(mvc.perform(post("/ai/conversations").contentType(MediaType.APPLICATION_JSON)
                 .content(JSON.writeValueAsBytes(Map.of("scene", "dataset-sql", "resourceId", "11", "editorId", editor, "sql", ""))))
                 .andReturn().getResponse().getContentAsString());
+    }
+
+    static void verifyBudget(MockMvc mvc, AiConfigurationManage config, AtomicReference<String> mode, List<JsonNode> sent) throws Exception {
+        var settings = config.setting();
+        var originalRetries = new Recovery(settings.getRecoveryStepRetries(), settings.getRecoveryAttemptRetries(),
+                settings.getRecoveryInitialDelayMillis());
+        try {
+            for (String scenario : List.of("text", "proposal", "read", "retry-exhausted", "retry-success", "retry-disabled", "retry-candidate")) {
+                int limit = Set.of("retry-success", "retry-disabled", "retry-candidate").contains(scenario) ? 2 : 1;
+                var retries = scenario.equals("retry-disabled") ? new Recovery(0, 0, 100) : new Recovery(1, 1, 100);
+                saveLimit(config, limit, retries);
+                sent.clear();
+                mode.set("batch-budget-" + scenario);
+                var session = openEditor(mvc, scenario);
+                try {
+                    String executions = "/ai/conversations/" + session.path("sessionId").asText() + "/executions";
+                    var turn = JSON.writeValueAsBytes(Map.of("text", scenario, "contextVersion", session.path("contextVersion").asText(),
+                            "submissionKey", "budget-" + scenario));
+                    var accepted = JSON.readTree(mvc.perform(post(executions).contentType(MediaType.APPLICATION_JSON)
+                            .content(turn)).andReturn().getResponse().getContentAsString());
+                    String path = executions + "/" + accepted.path("executionId").asText();
+                    var page = terminal(mvc, path);
+                    var events = page.path("events");
+                    var end = events.get(events.size() - 1);
+                    String expectedError = switch (scenario) {
+                        case "read", "retry-exhausted", "retry-candidate" -> "step_limit";
+                        case "retry-disabled" -> "provider_unavailable";
+                        default -> null;
+                    };
+                    int expectedSends = scenario.equals("retry-success") || scenario.equals("retry-candidate") ? 2 : 1;
+                    if (sent.size() != expectedSends || end.path("modelRequests").asInt() != expectedSends
+                            || end.path("maxModelRequests").asInt() != limit
+                            || !(expectedError == null ? "COMPLETED" : "FAILED").equals(end.path("type").asText())
+                            || !Objects.equals(expectedError, end.path("error").asText(null))
+                            || scenario.equals("proposal") && !OFFER.value().equals(page.at("/result/sql").asText())
+                            || scenario.equals("read") && events.findParents("callId").stream().noneMatch(tool -> "SUCCEEDED".equals(tool.path("status").asText())))
+                        throw new AssertionError("Incorrect terminal delivery or request count for " + scenario + ": " + page);
+                    if (scenario.equals("retry-candidate")) {
+                        var candidates = page.path("suggestions");
+                        if (page.hasNonNull("result") || candidates.size() != 1 || !candidates.get(0).hasNonNull("candidateId"))
+                            throw new AssertionError("The earlier SQL candidate must survive an interrupted last send: " + page);
+                        var checked = mvc.perform(post(path + "/check-application").contentType(MediaType.APPLICATION_JSON)
+                                .content(JSON.writeValueAsBytes(Map.of("contextVersion", session.path("contextVersion").asText(),
+                                        "draftVersion", session.path("draftVersion").asText(),
+                                        "candidateId", candidates.get(0).path("candidateId").asText())))).andReturn().getResponse();
+                        if (checked.getStatus() != 200 || sent.size() != 2
+                                || !OFFER.value().equals(JSON.readTree(checked.getContentAsByteArray()).path("sql").asText()))
+                            throw new AssertionError("Earlier SQL candidate must remain applicable without another model send");
+                    }
+                    if (scenario.equals("read")) {
+                        saveLimit(config, 2, retries);
+                        var replay = JSON.readTree(mvc.perform(post(executions).contentType(MediaType.APPLICATION_JSON)
+                                .content(turn)).andReturn().getResponse().getContentAsString());
+                        if (!accepted.path("executionId").equals(replay.path("executionId")) || !page.equals(terminal(mvc, path)) || sent.size() != 1)
+                            throw new AssertionError("Replaying the submission and its events must preserve its execution and counter");
+                        mode.set("batch-budget-text");
+                        var retried = JSON.readTree(mvc.perform(post(path + "/retry").contentType(MediaType.APPLICATION_JSON)
+                                .content(JSON.writeValueAsBytes(Map.of("retryKey", "larger-budget", "expectedAttemptId", accepted.path("attemptId").asText()))))
+                                .andReturn().getResponse().getContentAsString());
+                        var retryPage = terminal(mvc, executions + "/" + retried.path("executionId").asText());
+                        var retryEnd = retryPage.path("events").path(retryPage.path("events").size() - 1);
+                        if (!"COMPLETED".equals(retryEnd.path("type").asText()) || retryEnd.path("modelRequests").asInt() != 1
+                                || retryEnd.path("maxModelRequests").asInt() != 2 || sent.size() != 2
+                                || accepted.path("attemptId").equals(retried.path("attemptId")))
+                            throw new AssertionError("A manual retry must start a fresh counter with the new accepted limit: " + retryPage);
+                    }
+                } finally { mvc.perform(delete("/ai/conversations/" + session.path("sessionId").asText())); }
+            }
+        } finally {
+            saveLimit(config, settings.getMaxModelRequests(), originalRetries);
+            sent.clear();
+        }
+        System.out.println("PASS SQL N=1 final text, applicable candidate and retained read; 503 sends 1/1 or 2/2, last failed send preserves earlier candidate, disabled technical retry sends 1/2");
+    }
+
+    private static void saveLimit(AiConfigurationManage config, int limit, Recovery retries) {
+        var s = config.setting();
+        config.saveSettings(new SettingsChange(s.getRowVersion(), s.getEnabled(), s.getDefaultModelId(), s.getAllowSamples(),
+                s.getRequestTimeoutSeconds(), s.getMaxInputChars(), s.getMaxOutputTokens(), s.getInteractiveConcurrency(),
+                s.getBackgroundConcurrency(), null, null, retries, null, java.math.BigDecimal.valueOf(limit)));
     }
 
     private static Map<String, JsonNode> results(JsonNode request, List<Call> expected) throws Exception {
@@ -100,12 +206,29 @@ final class DatasetSqlBatchRegression {
 
     static void verify(MockMvc mvc, AtomicReference<String> mode, List<JsonNode> sent, List<String> reads,
                        AtomicReference<CountDownLatch> entered, AtomicReference<CountDownLatch> release) throws Exception {
+        mode.set("batch-twelve-reads");
+        sent.clear();
+        var manyReads = openEditor(mvc, mode.get());
+        var finalPage = terminal(mvc, start(mvc, manyReads, "核对目录后生成 SQL"));
+        var ids = finalPage.path("events").findParents("callId").stream()
+                .filter(tool -> "SUCCEEDED".equals(tool.path("status").asText())).map(tool -> tool.path("callId").asText()).toList();
+        var expectedIds = new ArrayList<String>();
+        for (int index = 0; index < 12; index++) expectedIds.add("read-" + index);
+        expectedIds.add(OFFER.id());
+        if (sent.size() != 4 || !expectedIds.equals(ids) || !OFFER.value().equals(finalPage.at("/result/sql").asText()))
+            throw new AssertionError("Twelve distinct metadata reads and the candidate should require only four sends: " + finalPage);
+        mvc.perform(delete("/ai/conversations/" + manyReads.path("sessionId").asText()));
         for (String scenario : List.of("batch-discover", "batch-reversed", "batch-read", "batch-early", "batch-resubmit", "batch-duplicate-id")) {
             sent.clear(); reads.clear(); mode.set(scenario);
             var session = openEditor(mvc, scenario);
             var expected = calls(scenario);
             boolean discover = expected.contains(PHYSICAL);
-            var page = terminal(mvc, start(mvc, session, discover ? "查询所有用户" : "查询 per_user 的 id"));
+            String run = start(mvc, session, discover ? "查询所有用户" : "查询 per_user 的 id");
+            var page = terminal(mvc, run);
+            var terminalEvent = page.path("events").get(page.path("events").size() - 1);
+            if (terminalEvent.path("modelRequests").asInt(-1) != sent.size()
+                    || terminalEvent.path("maxModelRequests").asInt(-1) != 12)
+                throw new AssertionError("Terminal event must report actual provider requests and the accepted limit: " + terminalEvent);
             if (!sent.getFirst().path("parallel_tool_calls").isBoolean() || sent.getFirst().get("parallel_tool_calls").asBoolean())
                 throw new AssertionError("The request must retain the existing provider setting");
             if ("batch-duplicate-id".equals(scenario)) {
@@ -135,10 +258,23 @@ final class DatasetSqlBatchRegression {
                         throw new AssertionError("Only a separate model proposal after the reads can produce SQL: " + page);
                 }
             }
+            if ("batch-resubmit".equals(scenario)) {
+                mode.set("batch-table-scope");
+                sent.clear(); reads.clear();
+                var repaired = terminal(mvc, start(mvc, session, "再核对一次表字段"));
+                if (!"COMPLETED".equals(repaired.path("status").asText()) || sent.size() != 3
+                        || !reads.equals(List.of("tables", "per_user")))
+                    throw new AssertionError("An out-of-scope table name must allow a corrected read in the same turn");
+                var correctionMessages = sent.get(1).path("messages");
+                var miss = JSON.readTree(correctionMessages.get(correctionMessages.size() - 1).path("content").asText());
+                if (!"table_not_found".equals(miss.path("code").asText()) || miss.has("fields")
+                        || !OFFER.value().equals(terminal(mvc, run).at("/result/sql").asText()))
+                    throw new AssertionError("A catalog miss must not disclose fields or discard the previous SQL suggestion");
+            }
             mvc.perform(delete("/ai/conversations/" + session.path("sessionId").asText()));
         }
 
-        for (String scenario : List.of("batch-correct", "batch-reuse-executed")) {
+        for (String scenario : List.of("batch-correct", "batch-reuse-executed", "batch-reuse-malformed")) {
             sent.clear(); reads.clear(); mode.set(scenario);
             var session = openEditor(mvc, scenario);
             var page = terminal(mvc, start(mvc, session, "查询 per_user 的 id"));
@@ -158,7 +294,7 @@ final class DatasetSqlBatchRegression {
                         || !"id".equals(JSON.readTree(corrected.path("content").asText()).at("/fields/0/name").asText()))
                     throw new AssertionError("Corrected arguments can reuse the unexecuted provider ID: " + page);
             } else if (!"id".equals(first.at("/fields/0/name").asText()) || !"FAILED".equals(page.path("status").asText())
-                    || !page.toString().contains("output_limit")) {
+                    || !page.toString().contains("duplicate_tool_call")) {
                 throw new AssertionError("An already executed ID cannot be assigned to another tool: " + page);
             }
             mvc.perform(delete("/ai/conversations/" + session.path("sessionId").asText()));

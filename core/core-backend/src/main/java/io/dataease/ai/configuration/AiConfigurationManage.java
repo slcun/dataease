@@ -7,6 +7,7 @@ import io.dataease.ai.engine.runtime.AiOutboundPolicy;
 import io.dataease.ai.engine.task.AiTaskManage;
 import io.dataease.ai.security.credential.AiSecrets;
 import io.dataease.ai.security.identity.AiAccess;
+import io.dataease.ai.security.identity.AiIdentityScope;
 import io.dataease.ai.support.AiErrors;
 
 import io.dataease.api.ai.config.AiConfigDtos.*;
@@ -52,7 +53,7 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
         AiAdmission.State state = admission.state(s);
         var result = new Settings(s.getEnabled(), s.getDefaultModelId(), s.getAllowSamples(), s.getRequestTimeoutSeconds(),
                 s.getMaxInputChars(), s.getMaxOutputTokens(), s.getInteractiveConcurrency(), s.getBackgroundConcurrency(),
-                s.getRevision(), s.getRowVersion(), s.getRevision(), state.revision(), state.name(), identity.deployment().organizations(), taskScheduling(s), new Recovery(s.getRecoveryStepRetries(), s.getRecoveryAttemptRetries(), s.getRecoveryInitialDelayMillis()), new Retention(s.getAuditRetentionDays(), s.getDeliveryRetentionDays()));
+                s.getRevision(), s.getRowVersion(), s.getRevision(), state.revision(), state.name(), identity.deployment().organizations(), taskScheduling(s), new Recovery(s.getRecoveryStepRetries(), s.getRecoveryAttemptRetries(), s.getRecoveryInitialDelayMillis()), new Retention(s.getAuditRetentionDays(), s.getDeliveryRetentionDays()), s.getMaxModelRequests());
         access.verify(identity, true);
         return result;
     }
@@ -72,6 +73,7 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
                 admission.assertUpdateOwner(owner, s);
                 // coordinate 已递增行版本；客户端对照的是递增前版本。
                 if (!Objects.equals(c.expectedVersion() + 1, s.getRowVersion())) throw AiErrors.error("conflict");
+                if (!s.getEnabled() && c.enabled() && !models.existsByDeletedAtIsNull()) throw AiErrors.error("model_required");
                 if ((!Objects.equals(c.defaultModelId(), s.getDefaultModelId())) || (s.getEnabled() && !c.enabled())) {
                     verifyImpact(c.impactToken(), "SETTINGS", "" + c.defaultModelId() + ":" + c.enabled(), s.getRowVersion() - 1);
                 }
@@ -82,6 +84,7 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
                 }
                 if (Boolean.TRUE.equals(s.getEnabled()) && !c.enabled()) s.setUsageEpoch(Math.addExact(s.getUsageEpoch(), 1L));
                 s.setEnabled(c.enabled()); s.setDefaultModelId(c.defaultModelId()); s.setAllowSamples(c.allowSamples());
+                if (c.maxModelRequests() != null) s.setMaxModelRequests(c.maxModelRequests().intValueExact());
                 s.setRequestTimeoutSeconds(c.requestTimeoutSeconds()); s.setMaxInputChars(c.maxInputChars());
                 s.setMaxOutputTokens(c.maxOutputTokens()); s.setInteractiveConcurrency(c.interactiveConcurrency());
                 s.setBackgroundConcurrency(c.backgroundConcurrency()); s.setRevision(s.getRevision() + 1);
@@ -186,9 +189,10 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
         if (c.getId() == null || !"OPENAI_COMPATIBLE".equals(c.getProvider())) throw AiErrors.error("invalid");
         CoreAiModel old = null;
         if (c.getDraftHandle() != null) {
-            Map<String, Object> proof = secrets.verify(c.getDraftHandle(), "draft");
-            binding(proof, c.getId());
-            if (models.existsById(c.getId())) throw AiErrors.error("conflict");
+            secrets.verifyDraft(c.getDraftHandle(), proof -> {
+                binding(proof, c.getId());
+                if (models.existsById(c.getId())) throw AiErrors.error("conflict");
+            });
         } else {
             old = live(c.getId());
             if (!Objects.equals(old.getRowVersion(), c.getExpectedVersion())
@@ -214,17 +218,18 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
     public Runnable maintenanceCheck(Connection c, Candidate candidate, AiAccess.Identity identity) {
         String handle = candidate.getDraftHandle();
         Long expected = candidate.getExpectedVersion();
-        return () -> {
-            access.verify(identity, true);
+        AiIdentityScope scope = new AiIdentityScope(access);
+        return () -> scope.runConfiguration(identity, () -> {
             if (handle != null) {
-                var proof = secrets.verify(handle, "draft");
-                if (!Objects.equals(proof.get("actor"), AiAccess.binding(identity))
-                        || ((Number) proof.get("id")).longValue() != c.id() || models.existsById(c.id())) throw AiErrors.error("conflict");
+                secrets.verifyDraft(handle, proof -> {
+                    if (!Objects.equals(proof.get("actor"), AiAccess.binding(identity))
+                            || ((Number) proof.get("id")).longValue() != c.id() || models.existsById(c.id())) throw AiErrors.error("conflict");
+                });
             } else {
                 CoreAiModel current = live(c.id());
                 if (!Objects.equals(current.getRowVersion(), expected) || current.getConfigRevision() != c.baseline()) throw AiErrors.error("conflict");
             }
-        };
+        });
     }
     public String testProof(Connection c) { return testProof(c, "MAX_TOKENS"); }
     public String testProof(Connection c, String parameter) { return testProof(c, parameter, access.configurationIdentity()); }
@@ -258,7 +263,8 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
             if (!create && !Objects.equals(m.getRowVersion(), c.getExpectedVersion())) throw AiErrors.error("conflict");
             boolean changed = create || !Objects.equals(m.getProvider(), connection.provider()) || !Objects.equals(m.getBaseUrl(), connection.url())
                     || !Objects.equals(m.getModelIdentifier(), connection.identifier()) || !Objects.equals(secrets.decrypt(m.getKeyEnvelope(), m.getId()), connection.key());
-            String parameter = changed || c.getTestProof() != null ? verifyTest(c, connection) : m.getOutputTokenParameter();
+            boolean tested = c.getTestProof() != null;
+            String parameter = tested ? verifyTest(c, connection) : changed ? "MAX_TOKENS" : m.getOutputTokenParameter();
             changed = changed || !Objects.equals(parameter, m.getOutputTokenParameter());
             m.setId(c.getId()); m.setName(name); m.setNameKey(nameKey); m.setProvider(connection.provider());
             if (changed) {
@@ -267,6 +273,9 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
                 m.setKeyEnvelope(secrets.encrypt(connection.key(), m.getId()));
                 if (!create) { m.setConfigRevision(m.getConfigRevision() + 1); if (keyChanged) m.setCredentialRevision(m.getCredentialRevision() + 1); }
                 m.setBaseUrl(connection.url()); m.setModelIdentifier(connection.identifier());
+                m.setValidatedRevision(null); m.setLastTestStatus("UNTESTED"); m.setLastTestTime(null); m.setLastTestErrorCode(null);
+            }
+            if (tested) {
                 m.setValidatedRevision(m.getConfigRevision()); m.setLastTestStatus("PASSED"); m.setLastTestTime(System.currentTimeMillis()); m.setLastTestErrorCode(null);
             }
             if (!changed && !m.getKeyEnvelope().startsWith(secrets.activeKey() + ".")) m.setKeyEnvelope(secrets.encrypt(connection.key(), m.getId()));
@@ -287,8 +296,8 @@ public class AiConfigurationManage implements io.dataease.api.permissions.org.ap
                 if (!Objects.equals(model.getOutputTokenParameter(), parameter)) {
                     model.setOutputTokenParameter(parameter);
                     model.setConfigRevision(model.getConfigRevision() + 1);
-                    model.setValidatedRevision(model.getConfigRevision());
                 }
+                model.setValidatedRevision(model.getConfigRevision());
             }
             model.setLastTestStatus(success ? "PASSED" : "FAILED"); model.setLastTestTime(started);
             model.setLastTestErrorCode(success ? null : errorCode); em.flush();

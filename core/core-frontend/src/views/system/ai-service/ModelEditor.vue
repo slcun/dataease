@@ -2,9 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus-secondary'
 import { useI18n } from '@/hooks/web/useI18n'
+import { CustomPassword } from '@/components/custom-password'
 import {
   aiFailureKey,
   createAiDraft,
+  isAiDraftExpired,
   discoverAiModels,
   getAiModel,
   saveAiModel,
@@ -24,8 +26,11 @@ const loading = ref(false)
 const saving = ref(false)
 const discovering = ref(false)
 const testing = ref(false)
-const showKey = ref(false)
+type DraftAction = 'discover' | 'test' | 'save'
+const expiredAction = ref<DraftAction>()
+const renewing = ref(false)
 const manual = ref(false)
+const keyConfigured = ref(false)
 const choices = ref<string[]>([])
 const discoveryError = ref('')
 const discoveryState = ref('')
@@ -35,7 +40,6 @@ const basic = ref(false)
 const structured = ref(false)
 const baseline = ref('')
 const connectionBaseline = ref('')
-const qualifiedBaseline = ref(false)
 const candidate = reactive<AiCandidate>({
   id: '',
   name: '',
@@ -48,9 +52,11 @@ const candidate = reactive<AiCandidate>({
 })
 let generation = 0
 let controller: AbortController | undefined
-let proofExpires = 0
 let proofTimer: ReturnType<typeof setTimeout> | undefined
-const serialize = () => JSON.stringify(candidate)
+const serialize = () =>
+  JSON.stringify(candidate, (key, value) =>
+    key === 'draftHandle' || key === 'id' ? undefined : value
+  )
 const connection = () =>
   JSON.stringify([
     candidate.provider,
@@ -62,20 +68,51 @@ const editing = computed(() => Boolean(props.model))
 const canConnect = computed(
   () =>
     ready.value &&
+    !expiredAction.value &&
     /^https?:\/\//.test(candidate.baseUrl) &&
-    (Boolean(candidate.apiKey) || Boolean(props.model?.keyConfigured))
+    (Boolean(candidate.apiKey) || keyConfigured.value)
 )
-const qualified = computed(
-  () =>
-    (qualifiedBaseline.value && connection() === connectionBaseline.value) ||
-    Boolean(candidate.testProof && proofExpires > Date.now())
-)
+const validAddress = computed(() => {
+  try {
+    const url = new URL(candidate.baseUrl.trim())
+    return (
+      ['http:', 'https:'].includes(url.protocol) &&
+      /^https?:\/\//i.test(candidate.baseUrl.trim()) &&
+      !/[\s\\]/.test(candidate.baseUrl.trim()) &&
+      Boolean(url.hostname) &&
+      !url.username &&
+      !url.password &&
+      !candidate.baseUrl.includes('@') &&
+      !candidate.baseUrl.includes('?') &&
+      !candidate.baseUrl.includes('#') &&
+      !candidate.baseUrl.trim().split('/')[2]?.endsWith(':') &&
+      url.port !== '0' &&
+      candidate.baseUrl.length <= 2048
+    )
+  } catch {
+    return false
+  }
+})
 const canSave = computed(
   () =>
     ready.value &&
+    !expiredAction.value &&
     Boolean(candidate.name.trim()) &&
+    candidate.name.length <= 128 &&
+    candidate.provider === 'OPENAI_COMPATIBLE' &&
+    validAddress.value &&
+    (candidate.apiKey
+      ? /^[\x21-\x7e]{1,4096}$/.test(candidate.apiKey)
+      : Boolean(editing.value && keyConfigured.value)) &&
     Boolean(candidate.modelIdentifier.trim()) &&
-    qualified.value
+    candidate.modelIdentifier.length <= 256
+)
+const requiresRetest = computed(
+  () =>
+    editing.value &&
+    props.model?.validated &&
+    connection() !== connectionBaseline.value &&
+    !candidate.testProof
 )
 const dirty = computed(
   () => ready.value && (serialize() !== baseline.value || testState.value === 'PASSED')
@@ -91,8 +128,6 @@ const invalidate = (clearIdentifier: boolean, address = false) => {
   cancelWork()
   candidate.testProof = undefined
   clearTimeout(proofTimer)
-  proofExpires = 0
-  qualifiedBaseline.value = false
   testState.value = ''
   testError.value = ''
   basic.value = false
@@ -104,8 +139,32 @@ const invalidate = (clearIdentifier: boolean, address = false) => {
     discoveryState.value = ''
   }
   if (address) {
+    if (expiredAction.value) candidate.apiKey = ''
     candidate.processingLocation = 'UNKNOWN'
     candidate.processingNote = ''
+  }
+}
+const refreshDraft = async (action: DraftAction) => {
+  if (editing.value || renewing.value) return
+  invalidate(false)
+  discoveryState.value = ''
+  discoveryError.value = ''
+  expiredAction.value = action
+  renewing.value = true
+  const current = generation
+  try {
+    const draft = await createAiDraft()
+    if (current !== generation) return
+    candidate.id = draft.id
+    candidate.draftHandle = draft.draftHandle
+    expiredAction.value = undefined
+    ElMessage.success(
+      candidate.apiKey ? tr('draft_refreshed', { action: tr(action) }) : tr('draft_enter_key')
+    )
+  } catch {
+    // Leave the recovery action available in the open form.
+  } finally {
+    renewing.value = false
   }
 }
 const discover = async () => {
@@ -125,7 +184,9 @@ const discover = async () => {
       ? tr('discovery_loaded', { count: result.length })
       : tr('empty_discovery')
   } catch (error) {
-    if (current === generation) {
+    if (current === generation && !editing.value && isAiDraftExpired(error)) {
+      await refreshDraft('discover')
+    } else if (current === generation) {
       discoveryState.value = 'FAILED'
       discoveryError.value = typeof error === 'string' ? error : tr('discover_failed')
     }
@@ -145,16 +206,18 @@ const test = async () => {
   try {
     const result = await testAiCandidate({ ...candidate }, controller.signal)
     if (current !== generation) return
+    if (!editing.value && result.errorCode === 'draft_expired') {
+      await refreshDraft('test')
+      return
+    }
     basic.value = result.basic
     structured.value = result.structured
     if (result.basic && result.structured && result.testProof) {
       candidate.testProof = result.testProof
-      proofExpires = Date.now() + 9 * 60 * 1000
       clearTimeout(proofTimer)
       proofTimer = setTimeout(() => {
         candidate.testProof = undefined
         testState.value = ''
-        proofExpires = 0
       }, 9 * 60 * 1000)
       testState.value = 'PASSED'
     } else {
@@ -162,7 +225,9 @@ const test = async () => {
       testError.value = tr(aiFailureKey(result.errorCode))
     }
   } catch (error) {
-    if (current === generation) {
+    if (current === generation && !editing.value && isAiDraftExpired(error)) {
+      await refreshDraft('test')
+    } else if (current === generation) {
       testState.value = 'FAILED'
       testError.value = typeof error === 'string' ? error : tr('test_failed')
     }
@@ -198,6 +263,7 @@ const close = async (done?: () => void) => {
 }
 const save = async () => {
   if (!canSave.value || saving.value || testing.value || discovering.value) return
+  const current = generation
   saving.value = true
   try {
     await saveAiModel({ ...candidate }, editing.value)
@@ -206,6 +272,11 @@ const save = async () => {
     emit('saved')
     emit('close')
   } catch (error) {
+    if (current !== generation) return
+    if (!editing.value && isAiDraftExpired(error)) {
+      await refreshDraft('save')
+      return
+    }
     // 维持稳定 ID 和候选内容，不因网络失败创建新的模型。
     if (typeof error !== 'string' && !(error as { response?: unknown })?.response) {
       try {
@@ -228,6 +299,7 @@ const initialize = async () => {
     if (props.model) {
       const m = await getAiModel(props.model.id)
       if (generation !== current) return
+      keyConfigured.value = m.keyConfigured
       Object.assign(candidate, {
         id: m.id,
         expectedVersion: m.rowVersion,
@@ -240,7 +312,6 @@ const initialize = async () => {
         processingNote: m.processingNote ?? ''
       })
       choices.value = [m.modelIdentifier]
-      qualifiedBaseline.value = m.validated
       connectionBaseline.value = connection()
     } else {
       const draft = await createAiDraft()
@@ -276,20 +347,63 @@ onBeforeUnmount(clear)
     </div>
     <el-form
       v-else
+      :model="candidate"
       label-position="top"
+      require-asterisk-position="right"
       :disabled="saving || !ready"
       class="ai-model-form"
       @submit.prevent="save"
     >
-      <el-form-item :label="tr('model_name')" required>
+      <div v-if="expiredAction" role="status">
+        {{ tr('draft_expired') }}
+        <el-button :loading="renewing" @click="expiredAction && refreshDraft(expiredAction)">{{
+          tr('refresh_draft')
+        }}</el-button>
+      </div>
+      <el-form-item
+        :label="tr('model_name')"
+        prop="name"
+        required
+        :rules="[
+          {
+            required: true,
+            whitespace: true,
+            message: t('common.please_input') + t('common.empty') + tr('model_name'),
+            trigger: 'blur'
+          }
+        ]"
+      >
         <el-input v-model="candidate.name" :maxlength="128" :placeholder="tr('name_placeholder')" />
       </el-form-item>
-      <el-form-item :label="tr('provider')" required>
+      <el-form-item
+        :label="tr('provider')"
+        prop="provider"
+        required
+        :rules="[
+          {
+            required: true,
+            message: t('common.please_select') + t('common.empty') + tr('provider'),
+            trigger: 'change'
+          }
+        ]"
+      >
         <el-select v-model="candidate.provider" @change="invalidate(true)"
           ><el-option value="OPENAI_COMPATIBLE" :label="tr('openai')"
         /></el-select>
       </el-form-item>
-      <el-form-item :label="tr('address')" required>
+      <el-form-item
+        :label="tr('address')"
+        prop="baseUrl"
+        required
+        :rules="[
+          {
+            required: true,
+            whitespace: true,
+            message: t('common.please_input') + t('common.empty') + tr('address'),
+            trigger: 'blur'
+          }
+        ]"
+      >
         <el-input
           v-model="candidate.baseUrl"
           :maxlength="2048"
@@ -297,25 +411,26 @@ onBeforeUnmount(clear)
           @input="invalidate(true, true)"
         />
       </el-form-item>
-      <el-form-item :label="tr('key')" :required="!editing">
-        <el-input
+      <el-form-item
+        :label="tr('key')"
+        prop="apiKey"
+        :required="!editing"
+        :rules="
+          editing ? [] : [{ required: true, message: tr('key_placeholder'), trigger: 'blur' }]
+        "
+      >
+        <CustomPassword
           v-model="candidate.apiKey"
-          :type="showKey ? 'text' : 'password'"
+          type="password"
+          show-password
+          reveal-when-empty
+          :reveal-resource-id="editing && keyConfigured ? candidate.id : undefined"
+          reveal-secret-type="AI_MODEL_API_KEY"
           autocomplete="new-password"
           :maxlength="4096"
           :placeholder="tr(editing ? 'key_keep' : 'key_placeholder')"
           @input="invalidate(true)"
-        >
-          <template #suffix
-            ><el-button
-              link
-              type="primary"
-              :aria-label="tr(showKey ? 'hide' : 'show')"
-              @click="showKey = !showKey"
-              >{{ tr(showKey ? 'hide' : 'show') }}</el-button
-            ></template
-          >
-        </el-input>
+        />
       </el-form-item>
       <el-button
         class="ai-discover"
@@ -335,11 +450,24 @@ onBeforeUnmount(clear)
       >
         {{ discoveryError }}
       </p>
-      <el-form-item>
+      <el-form-item
+        class="ai-identifier-field"
+        :label="tr('identifier')"
+        prop="modelIdentifier"
+        required
+        :rules="[
+          {
+            required: true,
+            whitespace: true,
+            message: tr(manual ? 'manual_placeholder' : 'choose_model'),
+            trigger: manual ? 'blur' : 'change'
+          }
+        ]"
+      >
         <template #label
           ><div class="ai-field-label">
-            <span>{{ tr('identifier') }} <span class="ai-required" aria-hidden="true">*</span></span
-            ><el-button link type="primary" @click="manual = !manual">{{
+            <span>{{ tr('identifier') }}</span
+            ><el-button class="ai-manual-toggle" link type="primary" @click="manual = !manual">{{
               tr(manual ? 'from_list' : 'manual')
             }}</el-button>
           </div></template
@@ -377,6 +505,12 @@ onBeforeUnmount(clear)
           :maxlength="512"
           :placeholder="tr('note_placeholder')"
       /></el-form-item>
+      <el-alert
+        v-if="requiresRetest"
+        type="warning"
+        :closable="false"
+        :title="tr('save_requires_retest')"
+      />
       <el-alert
         v-if="testState === 'FAILED'"
         type="error"
@@ -422,24 +556,29 @@ onBeforeUnmount(clear)
 <style scoped lang="less">
 .ai-model-form {
   .ed-form-item {
-    margin-bottom: 20px;
+    margin-bottom: 16px;
   }
   .ed-select {
     width: 100%;
   }
+  :deep(.ed-form-item__error) {
+    font-size: 12px;
+    line-height: 14px;
+  }
 }
 .ai-field-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
+  display: inline;
+}
+.ai-identifier-field {
+  position: relative;
+}
+.ai-manual-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
 }
 :deep(.ed-form-item__label) {
   width: 100%;
-}
-.ai-required {
-  color: var(--ed-color-danger);
-  margin-left: 4px;
 }
 .ai-discover {
   margin-bottom: 20px;

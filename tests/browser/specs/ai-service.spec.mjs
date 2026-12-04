@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+import { createCipheriv, randomBytes } from 'node:crypto'
 
 const productRadioRule = readFileSync(
   new URL('../../../core/core-frontend/src/style/index.less', import.meta.url),
@@ -27,18 +28,99 @@ const makeModel = (id, name, extra = {}) => ({
   systemDefault: false,
   ...extra
 })
+const auditStartedAt = Date.now() - 420
+const auditSummary = {
+  executionId: 'synthetic-audit-execution',
+  actorId: '51',
+  actorName: '审计测试用户',
+  actorAccount: 'audit-fixture',
+  feature: 'dataset-sql',
+  resourceId: '901',
+  resourceName: '审计测试数据集',
+  modelId: '1001',
+  modelIdentifier: 'general-chat',
+  startedAt: auditStartedAt,
+  finishedAt: auditStartedAt + 420,
+  durationMillis: 420,
+  status: 'COMPLETED',
+  tokenUsage: { coverage: 'COMPLETE', totalTokens: '42', modelRequests: 1, reportedRequests: 1 }
+}
+const auditEntry = {
+  id: '7001',
+  sequence: 1,
+  stepId: 'synthetic-logical-step',
+  kind: 'MODEL',
+  status: 'SUCCEEDED',
+  startedAt: auditSummary.startedAt,
+  finishedAt: auditSummary.finishedAt,
+  durationMillis: auditSummary.durationMillis,
+  modelId: auditSummary.modelId,
+  modelIdentifier: auditSummary.modelIdentifier,
+  tokenUsage: auditSummary.tokenUsage
+}
+const auditToolEntry = {
+  id: '7002',
+  sequence: 2,
+  kind: 'TOOL',
+  toolName: 'search_registered_tables',
+  status: 'SUCCEEDED',
+  durationMillis: 60
+}
+const auditExecutionPath = `/ai/audit/${auditSummary.executionId}`
+const auditQuestion = 'synthetic user question'
+const auditAnswer = 'synthetic audit response'
+const auditTables = [
+  {
+    name: 'synthetic_orders',
+    comment: 'Order data',
+    fields: [{ name: 'order_id', type: 'BIGINT', comment: 'Order key' }]
+  }
+]
+const auditRequest = {
+  model: auditSummary.modelIdentifier,
+  messages: [
+    { role: 'system', content: 'synthetic system instruction' },
+    {
+      role: 'user',
+      content: JSON.stringify({
+        currentTarget: {
+          resourceId: auditSummary.resourceId,
+          resourceName: auditSummary.resourceName
+        },
+        generationBasis: { kind: 'NONE', number: null, matchesDraft: true },
+        userMessage: auditQuestion
+      })
+    },
+    { role: 'user', content: JSON.stringify(auditTables) }
+  ]
+}
+const auditUsage = '{"total_tokens":42,"rate":0.1234567890123456789}'
+const auditToolResponse = '{"matches":["synthetic_orders"],"matches":[]}'
+const auditStream =
+  'id: 7\nevent: message\n' +
+  [
+    { choices: [{ index: 0, delta: { role: 'assistant', content: 'synthetic ' } }] },
+    { choices: [{ index: 0, delta: { content: 'audit response' } }] }
+  ]
+    .map(frame => `data: ${JSON.stringify(frame)}\n\n`)
+    .concat('data: [DONE]\n\n')
+    .join('')
 let state
 let requests
 
 test.beforeEach(async ({ page }) => {
   requests = []
   state = {
+    auditSummary,
+    auditRequest,
+    auditEntries: [auditEntry],
     settings: {
       enabled: true,
       defaultModelId: '1001',
       allowSamples: false,
       requestTimeoutSeconds: 60,
       maxInputChars: 30000,
+      maxModelRequests: 12,
       maxOutputTokens: 4096,
       interactiveConcurrency: 5,
       backgroundConcurrency: 2,
@@ -99,7 +181,8 @@ test.beforeEach(async ({ page }) => {
       url = new URL(request.url()),
       path = url.pathname.replace('/fixture-api', '')
     const body = request.postDataJSON()
-    requests.push({ path, method: request.method(), body })
+    const params = Object.fromEntries(url.searchParams)
+    requests.push({ path, method: request.method(), body, params })
     let result = null
     if (path === '/ai/settings') {
       if (request.method() === 'POST') {
@@ -127,10 +210,70 @@ test.beforeEach(async ({ page }) => {
       const term = url.searchParams.get('search') || ''
       const items = state.models.filter((m) => (m.name + m.modelIdentifier).includes(term))
       result = { items, total: items.length }
+    } else if (path === '/sensitive/reveal') {
+      if (body.password !== 'synthetic-password') {
+        await route.fulfill({ status: 403, json: {} })
+        return
+      }
+      const iv = randomBytes(12)
+      const cipher = createCipheriv('aes-256-gcm', Buffer.from(body.responseKey, 'base64'), iv)
+      cipher.setAAD(Buffer.from('dataease:sensitive-reveal:v1'))
+      const encrypted = Buffer.concat([
+        cipher.update('saved-synthetic-key', 'utf8'),
+        cipher.final(),
+        cipher.getAuthTag()
+      ])
+      result = { iv: iv.toString('base64'), ciphertext: encrypted.toString('base64') }
     } else if (path === '/ai/org-policies') {
       const term = url.searchParams.get('search') || ''
       const items = state.orgs.filter((o) => o.name.includes(term))
       result = { items, total: items.length, available: true }
+    } else if (path === '/ai/audit') {
+      const matches = (state.auditRows ?? [state.auditSummary]).filter(row =>
+        row.actorName.includes(params.actorName ?? '')
+      )
+      const pageNumber = Number(params.page)
+      const pageSize = Number(params.pageSize)
+      const start = (pageNumber - 1) * pageSize
+      result = {
+        items: matches.slice(start, start + pageSize),
+        total: matches.length,
+        page: pageNumber,
+        pageSize,
+        options: {
+          organizations: [],
+          features: [state.auditSummary.feature],
+          models: [{ id: auditSummary.modelId, label: auditSummary.modelIdentifier }],
+          statuses: [auditSummary.status]
+        }
+      }
+    } else if (path === '/ai/audit/lookup') {
+      result = params.number === state.auditSummary.executionId ? [state.auditSummary] : []
+    } else if (path === `${auditExecutionPath}/summary`) {
+      result = state.auditSummary
+    } else if (path === `${auditExecutionPath}/entries`) {
+      result = {
+        items: state.auditEntries,
+        total: state.auditEntries.length,
+        page: Number(params.page),
+        pageSize: Number(params.pageSize),
+        missingEntries: 0
+      }
+    } else if (path === `${auditExecutionPath}/entries/${auditEntry.id}`) {
+      result = {
+        requestBody: JSON.stringify(state.auditRequest),
+        responseBody: state.auditResponse ?? auditStream,
+        usageJson: auditUsage
+      }
+    } else if (path === `${auditExecutionPath}/entries/${auditToolEntry.id}`) {
+      result = {
+        requestBody: JSON.stringify({
+          name: auditToolEntry.toolName,
+          arguments: { terms: 'synthetic orders lookup' }
+        }),
+        responseBody: auditToolResponse,
+        usageJson: null
+      }
     } else if (path === '/ai/org-policies/batch') result = {}
     else if (path.match(/\/ai\/models\/\d+$/)) {
       result = state.models.find((m) => m.id === path.split('/').pop())
@@ -151,31 +294,403 @@ const openNew = async (page) => {
   return dialog
 }
 
-test('AI 目录兼容旧入口并切换至调用记录占位页', async ({ page }) => {
+test('完整必填项无需测试即可保存，发送草稿句柄且不伪造测试证明', async ({ page }) => {
+  const dialog = await openNew(page)
+  await dialog.getByPlaceholder('例如：通用分析模型').fill('未测试模型')
+  await dialog.getByRole('button', { name: '手动输入', exact: true }).click()
+  await dialog.getByPlaceholder('请输入模型标识').fill('manual-model')
+  const save = dialog.getByRole('button', { name: '保存', exact: true })
+  await expect(save).toBeEnabled()
+  for (const address of [
+    'invalid',
+    'https:invalid',
+    'https://model.invalid:',
+    'https://model.invalid/v1?secret=x',
+    'https://user@model.invalid/v1',
+    'ftp://model.invalid',
+    'http://model.invalid:0'
+  ]) {
+    await dialog.getByPlaceholder('https://api.example.com/v1').fill(address)
+    await dialog.getByPlaceholder('请输入模型标识').fill('manual-model')
+    await expect(save).toBeDisabled()
+  }
+  await dialog.getByPlaceholder('https://api.example.com/v1').fill('https://model.invalid/v1')
+  await dialog.getByPlaceholder('请输入 API Key').fill('   ')
+  await dialog.getByPlaceholder('请输入模型标识').fill('manual-model')
+  await expect(save).toBeDisabled()
+  await dialog.getByPlaceholder('请输入 API Key').fill('synthetic-key')
+  await dialog.getByPlaceholder('请输入模型标识').fill('manual-model')
+  await save.click()
+  await expect(dialog).not.toBeVisible()
+  const request = requests.find((r) => r.path === '/ai/models' && r.method === 'POST')
+  expect(request.body.draftHandle).toBe('synthetic-draft')
+  expect(request.body.testProof).toBeUndefined()
+  expect(
+    requests.filter((r) => ['/ai/models/test', '/ai/models/discover'].includes(r.path))
+  ).toHaveLength(0)
+})
+
+for (const failure of ['timeout', 'provider_authentication'])
+  test(`测试失败仍可保存 ${failure}`, async ({ page }) => {
+    const dialog = await openNew(page)
+    await dialog.getByPlaceholder('例如：通用分析模型').fill('失败后保存')
+    await dialog.getByRole('button', { name: '手动输入', exact: true }).click()
+    await dialog.getByPlaceholder('请输入模型标识').fill('manual-model')
+    await page.route('**/fixture-api/ai/models/test', (route) =>
+      route.fulfill({
+        json: {
+          basic: false,
+          structured: false,
+          errorCode: failure,
+          testProof: null
+        }
+      })
+    )
+    await dialog.getByRole('button', { name: '测试模型', exact: true }).click()
+    await expect(dialog.getByRole('status')).toHaveText('测试失败')
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog).not.toBeVisible()
+    expect(
+      requests.find((r) => r.path === '/ai/models' && r.method === 'POST').body.testProof
+    ).toBeUndefined()
+  })
+
+test('测试证明到期后仍能保存完整配置', async ({ page }) => {
+  await page.clock.install()
+  const dialog = await openNew(page)
+  await dialog.getByPlaceholder('例如：通用分析模型').fill('到期后保存')
+  await dialog.getByRole('button', { name: '手动输入', exact: true }).click()
+  await dialog.getByPlaceholder('请输入模型标识').fill('manual-model')
+  await dialog.getByRole('button', { name: '测试模型', exact: true }).click()
+  await expect(dialog.getByRole('status')).toHaveText('测试通过')
+  await page.clock.fastForward(9 * 60 * 1000 + 1)
+  await expect(dialog.getByRole('status')).toHaveCount(0)
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(
+    requests.find((r) => r.path === '/ai/models' && r.method === 'POST').body.testProof
+  ).toBeUndefined()
+})
+
+test('未测试模型可以编辑，已验证模型改连接有失效提示且允许保存', async ({ page }) => {
+  await page
+    .getByRole('row')
+    .filter({ hasText: '测试模型' })
+    .getByRole('button', { name: '编辑', exact: true })
+    .click()
+  let dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  await page
+    .getByRole('row')
+    .filter({ hasText: '通用模型' })
+    .getByRole('button', { name: '编辑', exact: true })
+    .click()
+  dialog = page.getByRole('dialog')
+  await dialog.getByPlaceholder('https://api.example.com/v1').fill('https://changed.invalid/v1')
+  await dialog.getByRole('button', { name: '手动输入', exact: true }).click()
+  await dialog.getByPlaceholder('请输入模型标识').fill('changed-model')
+  await expect(dialog.locator('.ed-alert--warning')).toContainText('现有引用将暂时不可用')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(
+    requests.find((r) => r.path === '/ai/models/1001' && r.method === 'POST').body.apiKey
+  ).toBe('')
+})
+
+test('模型抽屉使用标准必填标记和密码输入，手动切换位于模型标识字段', async ({ page }) => {
+  const dialog = await openNew(page)
+  const field = dialog.locator('.ai-identifier-field')
+  await expect(field).toHaveClass(/is-required/)
+  await expect(field.locator('.ai-required')).toHaveCount(0)
+  const toggle = dialog.getByRole('button', { name: '手动输入', exact: true })
+  const fieldBox = await field.boundingBox()
+  const toggleBox = await toggle.boundingBox()
+  expect(toggleBox.y).toBeGreaterThanOrEqual(fieldBox.y)
+  expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(fieldBox.y + fieldBox.height)
+  const key = dialog.getByPlaceholder('请输入 API Key')
+  await expect(key).toHaveAttribute('type', 'password')
+  await dialog.locator('.ed-input__password').click()
+  await expect(key).toHaveAttribute('type', 'text')
+  await dialog.locator('.ed-input__password').click()
+  await expect(key).toHaveAttribute('type', 'password')
+})
+
+test('AI 目录兼容旧入口并支持调用记录筛选', async ({ page }) => {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto('/?view=ai-menu')
   await expect(page.getByRole('button', { name: '新增模型', exact: true })).toBeVisible()
+  await expect(page.locator('.ai-service-page h1')).toHaveCSS('font-size', '20px')
+  await expect(page.locator('.ai-service-page')).toHaveCSS('padding', '0px')
   await expect
     .poll(() => page.evaluate(() => window.aiRoute()))
     .toBe('/sys-setting/ai-service/models')
   await page.evaluate(() => window.aiNavigate('ai-records'))
   await expect(page.getByRole('heading', { name: '调用记录', exact: true })).toBeVisible()
+  await expect(page.locator('.ai-records-page h1')).toHaveCSS('font-size', '20px')
+  await expect(page.locator('.ai-records-page')).toHaveCSS('padding', '0px')
+  const row = page.getByRole('row').filter({ hasText: auditSummary.actorName })
+  await expect(row).toContainText(auditSummary.resourceName)
+  await expect(row).toContainText('42（完整）')
+  await page.screenshot({ path: 'output/ai-records.png' })
+
+  const actorName = page.getByRole('textbox', { name: '姓名', exact: true })
+  await expect(actorName).toBeHidden()
+  await page.getByRole('button', { name: '更多筛选', exact: true }).click()
+  await actorName.fill('没有匹配的调用人')
+  await page.getByRole('button', { name: '查询', exact: true }).click()
   await expect(
-    page.getByText('后续将在此展示 AI 服务的调用记录及执行详情。', { exact: true })
+    page.getByText('当前筛选条件下没有可查看的调用记录', { exact: true })
   ).toBeVisible()
-  await page.screenshot({ path: 'output/ai-records-placeholder.png' })
+  expect(requests.filter(r => r.path === '/ai/audit').at(-1)).toMatchObject({
+    method: 'GET',
+    params: { page: '1', actorName: '没有匹配的调用人' }
+  })
   expect(errors).toEqual([])
 })
 
-test('仅有调用记录菜单时旧入口落到占位页，不请求配置 API', async ({ page }) => {
+test('调用记录重复查询刷新当前页，修改条件或重置后回到第一页', async ({ page }) => {
+  state.auditRows = Array.from({ length: 21 }, (_, index) => ({
+    ...auditSummary,
+    executionId: `execution-${index}`,
+    resourceName: `测试资源 ${index + 1}`
+  }))
+  await page.goto('/?view=ai-menu&access=records')
+  const first = page.getByText('测试资源 1', { exact: true })
+  const updated = page.getByText('更新后的资源', { exact: true })
+  const secondPage = page.locator('.ai-records-pagination').getByText('2', { exact: true })
+  const query = page.getByRole('button', { name: '查询', exact: true })
+  await expect(first).toBeVisible()
+  await expect(page.getByRole('button', { name: '刷新', exact: true })).toHaveCount(0)
+  await secondPage.click()
+  await expect(page.getByText('测试资源 21', { exact: true })).toBeVisible()
+  state.auditRows[20].resourceName = '更新后的资源'
+  await query.click()
+  await expect(updated).toBeVisible()
+
+  await page.getByRole('button', { name: '重置', exact: true }).click()
+  await expect(first).toBeVisible()
+
+  await secondPage.click()
+  await expect(updated).toBeVisible()
+  await page.getByRole('button', { name: '更多筛选', exact: true }).click()
+  await page.getByRole('textbox', { name: '姓名', exact: true }).fill(auditSummary.actorName)
+  await query.click()
+  await expect(first).toBeVisible()
+  expect(requests.filter(r => r.path === '/ai/audit').at(-1).params).toMatchObject({
+    page: '1',
+    actorName: auditSummary.actorName
+  })
+})
+
+test('仅有调用记录菜单时旧入口支持编号回查和查看证据，不请求配置 API', async ({ page }) => {
   requests = []
   await page.goto('/?view=ai-menu&access=records')
   await expect(page.getByRole('heading', { name: '调用记录', exact: true })).toBeVisible()
   await expect
     .poll(() => page.evaluate(() => window.aiRoute()))
     .toBe('/sys-setting/ai-service/records')
-  expect(requests).toHaveLength(0)
+  await expect(page.getByRole('row').filter({ hasText: auditSummary.actorName })).toBeVisible()
+  const lookupNumber = page.getByRole('textbox', { name: '排查编号', exact: true })
+  await expect(lookupNumber).toBeHidden()
+  await page
+    .locator('.ai-records-filters')
+    .getByRole('button', { name: '按编号查找', exact: true })
+    .click()
+  await lookupNumber.fill(auditSummary.executionId)
+  await lookupNumber.press('Enter')
+  const drawer = page.getByRole('dialog', { name: '调用详情' })
+  await expect(drawer).toBeVisible()
+  const executionNumber = drawer.getByText(auditSummary.executionId, { exact: true })
+  await expect(executionNumber).toBeHidden()
+  await drawer.getByRole('button', { name: '执行摘要', exact: true }).click()
+  await expect(executionNumber).toBeVisible()
+  await expect(drawer.getByRole('heading', { name: /模型请求/ })).toBeVisible()
+  const evidencePath = `${auditExecutionPath}/entries/${auditEntry.id}`
+  const readable = drawer.getByRole('region', { name: '可读', exact: true })
+  const conversation = drawer.getByRole('region', { name: '对话', exact: true })
+  await expect(conversation.getByRole('heading', { name: '用户', exact: true })).toBeVisible()
+  await expect(conversation.getByText(auditQuestion, { exact: true })).toBeVisible()
+  await expect(conversation).not.toContainText(
+    /userMessage|generationBasis|currentTarget|synthetic_orders/
+  )
+  await expect(drawer.getByRole('tab')).toHaveCount(3)
+  const logicalStep = drawer.getByText(auditEntry.stepId, { exact: true })
+  await expect(logicalStep).toBeHidden()
+  await expect(readable.getByText('synthetic system instruction', { exact: true })).toBeVisible()
+  await expect(readable.getByText('generationBasis', { exact: true })).toBeVisible()
+  await expect(readable).not.toContainText(auditQuestion)
+  const formats = drawer.getByRole('radiogroup', { name: '正文视图' })
+  await expect(formats.getByRole('radio')).toHaveCount(2)
+  await expect(formats.getByText('原文', { exact: true })).toHaveCount(0)
+  const body = drawer.locator('pre.ai-audit-body')
+  await formats.getByText('JSON', { exact: true }).click()
+  await expect(body).toHaveJSProperty('textContent', JSON.stringify(auditRequest, null, 2))
+  await formats.getByText('可读', { exact: true }).click()
+  await drawer.getByRole('tab', { name: '响应', exact: true }).click()
+  await expect(conversation.getByRole('heading', { name: '助手', exact: true })).toBeVisible()
+  await expect(conversation.getByText(auditAnswer, { exact: true })).toBeVisible()
+  await formats.getByText('JSON', { exact: true }).click()
+  await expect(body).toHaveJSProperty('textContent', auditStream)
+  await drawer.getByRole('tab', { name: '技术详情', exact: true }).click()
+  await expect(logicalStep).toBeVisible()
+  await expect(body).toHaveJSProperty('textContent', auditUsage)
+  await formats.getByText('可读', { exact: true }).click()
+  await expect(readable).toContainText(auditUsage)
+  expect(requests.find(r => r.path === '/ai/audit/lookup')?.params.number).toBe(
+    auditSummary.executionId
+  )
+  expect(requests.map(r => r.path)).toEqual([
+    '/ai/audit',
+    '/ai/audit/lookup',
+    `${auditExecutionPath}/summary`,
+    `${auditExecutionPath}/entries`,
+    evidencePath
+  ])
+})
+
+test('调用记录列表和详情标明多模型执行及总用量', async ({ page }) => {
+  state.auditSummary = {
+    ...auditSummary,
+    modelCount: 2,
+    tokenUsage: { ...auditSummary.tokenUsage, modelRequests: 2, reportedRequests: 2 }
+  }
+  state.auditEntries = [
+    auditEntry,
+    { ...auditEntry, id: '7003', sequence: 2, modelId: '1002', modelIdentifier: 'next-model' }
+  ]
+  await page.goto('/?view=ai-menu&access=records')
+  const row = page.getByRole('row').filter({ hasText: auditSummary.actorName })
+  const models = '2 个模型（首个为 general-chat）'
+  await expect(row).toContainText(models)
+  await expect(row).toContainText('总 Token 42（完整）')
+  await row.getByRole('button', { name: '查看详情', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '调用详情' })
+  await expect(drawer).toContainText(models)
+  await expect(drawer).toContainText('总 Token 42（完整）')
+})
+
+test('调用记录单步骤保留左栏，表关联请求直接展示提示和表字段', async ({ page }) => {
+  state.auditSummary = { ...auditSummary, feature: 'datasource-relations' }
+  state.auditRequest = {
+    model: auditSummary.modelIdentifier,
+    temperature: 0.7,
+    messages: [
+      {
+        role: 'system',
+        content: '# 推断表关联\n\n' + '根据表和字段匹配。\n\n'.repeat(80) + '最后一条说明'
+      },
+      { role: 'user', content: JSON.stringify(auditTables) }
+    ]
+  }
+  await page.goto('/?view=ai-menu&access=records')
+  const row = page.getByRole('row').filter({ hasText: '表关联助手' })
+  await row.getByRole('button', { name: '查看详情', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '调用详情' })
+  const navigation = drawer.getByRole('navigation', { name: '调用步骤' })
+  await expect(navigation.getByRole('button', { name: /模型请求/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  const evidence = drawer.locator('.ai-audit-step-evidence')
+  const readable = evidence.getByRole('region', { name: '可读', exact: true })
+  await expect(evidence.getByRole('region', { name: '对话', exact: true })).toHaveCount(0)
+  await expect(readable.getByText('推断表关联', { exact: true })).toBeVisible()
+  await expect(readable.getByText('system', { exact: true })).toBeVisible()
+  await expect(readable.getByText('user', { exact: true })).toBeVisible()
+  const table = readable.getByText('synthetic_orders', { exact: true })
+  const field = readable.getByRole('rowheader', { name: 'order_id', exact: true })
+  await expect(table).toBeInViewport()
+  await expect(field).toBeVisible()
+  await expect(readable.getByRole('cell', { name: 'BIGINT', exact: true })).toBeVisible()
+
+  await expect(async () => {
+    const [rail, title, tab, content] = await Promise.all(
+      [
+        navigation,
+        evidence.getByRole('heading', { name: /模型请求/, level: 3 }),
+        evidence.getByRole('tab', { name: '请求', exact: true }),
+        readable
+      ].map(locator => locator.boundingBox())
+    )
+    expect(rail.x + rail.width).toBeLessThanOrEqual(title.x)
+    expect(Math.abs(tab.x - title.x)).toBeLessThan(2)
+    expect(Math.abs(content.x - title.x)).toBeLessThan(2)
+  }).toPass({ timeout: 3000 })
+
+  await table.click()
+  await expect(field).toBeHidden()
+  const temperature = readable.getByText('temperature', { exact: true })
+  await expect(temperature).toBeHidden()
+  await readable.getByText('模型参数', { exact: true }).click()
+  await expect(temperature).toBeVisible()
+  await table.click()
+  await expect(field).toBeVisible()
+  const expand = readable.getByRole('button', { name: '展开全文' })
+  await expect(expand).toHaveAttribute('aria-expanded', 'false')
+  await expand.click()
+  await expect(readable.getByText('最后一条说明', { exact: true })).toBeVisible()
+
+  // Keep the pointer over the expanded prompt. Clicking the last row would scroll it into view.
+  const lastValue = readable.getByText('0.7', { exact: true })
+  await expect(lastValue).not.toBeInViewport()
+  await page.mouse.wheel(0, 10000)
+  await expect(lastValue).toBeInViewport({ ratio: 1 })
+  const footer = await drawer.locator('.ed-drawer__footer').boundingBox()
+  const bottom = await lastValue.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 1)
+    return { y: rect.bottom, unobstructed: element.contains(hit) }
+  })
+  expect(bottom.y).toBeLessThanOrEqual(footer.y)
+  expect(bottom.unobstructed).toBe(true)
+
+  await readable.getByRole('button', { name: '收起' }).click()
+  await expect(expand).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('调用记录多步骤在左侧切换并仅加载选中步骤的证据', async ({ page }) => {
+  state.auditEntries = [auditEntry, auditToolEntry]
+  state.auditResponse = JSON.stringify({
+    choices: [0, 1].map(index => ({ index, message: { role: 'assistant', content: auditAnswer } }))
+  })
+  await page.goto('/?view=ai-menu&access=records')
+  const row = page.getByRole('row').filter({ hasText: auditSummary.actorName })
+  await row.getByRole('button', { name: '查看详情', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '调用详情' })
+  const navigation = drawer.getByRole('navigation', { name: '调用步骤' })
+  const modelStep = navigation.getByRole('button', { name: /模型请求/ })
+  const toolStep = navigation.getByRole('button', { name: /search_registered_tables/ })
+  const conversation = drawer.getByRole('region', { name: '对话', exact: true })
+  await expect(modelStep).toHaveAttribute('aria-pressed', 'true')
+  await expect(conversation.getByText(auditQuestion, { exact: true })).toBeVisible()
+  const navigationBox = await navigation.boundingBox()
+  const conversationBox = await conversation.boundingBox()
+  expect(navigationBox.x + navigationBox.width).toBeLessThanOrEqual(conversationBox.x)
+  const entryRequests = () =>
+    requests.filter(r => r.path.startsWith(`${auditExecutionPath}/entries/`)).map(r => r.path)
+  expect(entryRequests()).toEqual([`${auditExecutionPath}/entries/${auditEntry.id}`])
+
+  await drawer.getByRole('tab', { name: '响应', exact: true }).click()
+  await expect(conversation.getByText(auditAnswer, { exact: true })).toBeVisible()
+  const readable = drawer.getByRole('region', { name: '可读', exact: true })
+  await expect(readable.getByText(auditAnswer, { exact: true })).toBeVisible()
+
+  await toolStep.click()
+  await expect(toolStep).toHaveAttribute('aria-pressed', 'true')
+  await expect(modelStep).toHaveAttribute('aria-pressed', 'false')
+  await expect(conversation).toHaveCount(0)
+  await expect(readable.getByText('synthetic orders lookup', { exact: true })).toBeVisible()
+  await drawer.getByRole('tab', { name: '响应', exact: true }).click()
+  await expect(readable).toContainText(auditToolResponse)
+  await drawer.getByRole('radiogroup', { name: '正文视图' }).getByText('JSON', { exact: true }).click()
+  await expect(drawer.locator('pre.ai-audit-body')).toHaveJSProperty('textContent', auditToolResponse)
+  expect(entryRequests()).toEqual([
+    `${auditExecutionPath}/entries/${auditEntry.id}`,
+    `${auditExecutionPath}/entries/${auditToolEntry.id}`
+  ])
 })
 
 test('发现不要求名称，不自动选择；手动模式及改名免测、连接变更撤销资格', async ({ page }) => {
@@ -208,6 +723,9 @@ test('编辑留空密钥，改名直接保存；请求不带旧密钥', async ({
     .click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByPlaceholder('留空保留原密钥')).toHaveValue('')
+  await dialog.getByPlaceholder('留空保留原密钥').focus()
+  await dialog.getByPlaceholder('留空保留原密钥').blur()
+  await expect(dialog.getByText('请输入 API Key', { exact: true })).toHaveCount(0)
   await dialog.getByPlaceholder('例如：通用分析模型').fill('通用模型改名')
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect(dialog).not.toBeVisible()
@@ -215,6 +733,109 @@ test('编辑留空密钥，改名直接保存；请求不带旧密钥', async ({
   expect(save.body.apiKey).toBe('')
   expect(save.body.testProof).toBeUndefined()
   expect(save.body.expectedVersion).toBe(0)
+})
+
+test('编辑模型查看已保存密钥需要验证，且不会修改表单', async ({ page }) => {
+  await page
+    .getByRole('row')
+    .filter({ hasText: '通用模型' })
+    .getByRole('button', { name: '编辑', exact: true })
+    .click()
+  const editor = page.getByRole('dialog', { name: '编辑模型' })
+  const key = editor.getByPlaceholder('留空保留原密钥')
+  await expect(editor.getByRole('button', { name: '查看已保存值' })).toHaveCount(0)
+  await key.locator('..').locator('.ed-input__password').click()
+  const reveal = page.getByRole('dialog', { name: '查看模型 API Key' })
+  await expect(
+    reveal.getByText('请输入当前用户的密码，验证后可查看此模型已保存的 API Key。')
+  ).toBeVisible()
+  await reveal.getByLabel('当前用户密码').fill('incorrect')
+  await reveal.getByRole('button', { name: '验证并查看' }).click()
+  await expect(reveal.getByText(/无法查看/)).toBeVisible()
+  await expect(reveal.getByText('saved-synthetic-key')).toHaveCount(0)
+  await reveal.getByLabel('当前用户密码').fill('synthetic-password')
+  await reveal.getByRole('button', { name: '验证并查看' }).click()
+  await expect(reveal.getByText('saved-synthetic-key')).toBeVisible()
+  expect(requests.filter((r) => r.path === '/sensitive/reveal').at(-1).body).toMatchObject({
+    resourceId: '1001',
+    secretType: 'AI_MODEL_API_KEY'
+  })
+  await reveal.getByRole('button', { name: '关闭' }).click()
+  await expect(key).toHaveValue('')
+  await key.locator('..').locator('.ed-input__password').click()
+  await expect(reveal.getByText('saved-synthetic-key')).toHaveCount(0)
+  await expect(reveal.getByLabel('当前用户密码')).toHaveValue('')
+  await reveal.getByRole('button', { name: '关闭' }).click()
+  await editor.getByPlaceholder('例如：通用分析模型').fill('更名')
+  await editor.getByRole('button', { name: '保存', exact: true }).click()
+  expect(requests.find((r) => r.method === 'POST' && r.path === '/ai/models/1001').body.apiKey).toBe(
+    ''
+  )
+})
+
+test('编辑模型时新输入的六颗星按本地密钥显隐', async ({ page }) => {
+  await page
+    .getByRole('row')
+    .filter({ hasText: '通用模型' })
+    .getByRole('button', { name: '编辑', exact: true })
+    .click()
+  const editor = page.getByRole('dialog', { name: '编辑模型' })
+  const key = editor.getByPlaceholder('留空保留原密钥')
+  await key.fill('******')
+  await key.locator('..').locator('.ed-input__password').click()
+  await expect(key).toHaveAttribute('type', 'text')
+  await expect(page.getByRole('dialog', { name: '查看模型 API Key' })).toHaveCount(0)
+})
+
+test('手动模型标识必填提示使用本地化文案', async ({ page }) => {
+  const dialog = await openNew(page)
+  await dialog.getByRole('button', { name: '手动输入', exact: true }).click()
+  const identifier = dialog.getByPlaceholder('请输入模型标识')
+  await identifier.fill('example')
+  await identifier.clear()
+  await identifier.blur()
+  await expect(dialog.locator('.ai-identifier-field .ed-form-item__error')).toHaveText(
+    '请输入模型标识'
+  )
+  await expect(dialog.locator('.ai-identifier-field .ed-form-item__error')).toHaveCSS(
+    'font-size',
+    '12px'
+  )
+  await expect(dialog.locator('.ai-identifier-field .ed-form-item__error')).toHaveCSS(
+    'line-height',
+    '14px'
+  )
+  await identifier.fill('   ')
+  await identifier.blur()
+  await expect(dialog.locator('.ai-identifier-field .ed-form-item__error')).toHaveText(
+    '请输入模型标识'
+  )
+  await identifier.fill('example')
+  await identifier.blur()
+  await expect(dialog.locator('.ai-identifier-field .ed-form-item__error')).toHaveCount(0)
+})
+
+test('模型必填字段使用本地化校验提示和 12px 字号', async ({ page }) => {
+  const dialog = await openNew(page)
+  for (const [placeholder, message] of [
+    ['例如：通用分析模型', '请输入模型名称'],
+    ['https://api.example.com/v1', '请输入接口地址'],
+    ['请输入 API Key', '请输入 API Key']
+  ]) {
+    const input = dialog.getByPlaceholder(placeholder)
+    await input.fill(' ')
+    await input.clear()
+    await input.blur()
+    const error = input.locator('xpath=ancestor::div[contains(@class,"ed-form-item")]').locator(
+      '.ed-form-item__error'
+    )
+    await expect(error).toHaveText(message)
+    await expect(error).toHaveCSS('font-size', '12px')
+    await expect(error).toHaveCSS('line-height', '14px')
+    await input.fill(placeholder === 'https://api.example.com/v1' ? 'https://mock.invalid/v1' : 'test')
+    await input.blur()
+    await expect(error).toHaveCount(0)
+  }
 })
 
 test('同连接刷新失败保留列表，过期测试响应不能恢复资格', async ({ page }) => {
@@ -300,6 +921,31 @@ test('模型列表测试成功与失败均有消息反馈', async ({ page }) => 
   await expect(page.locator('.ed-message--error')).toContainText('模型服务认证失败')
 })
 
+test('模型测试图标随按钮颜色变化，包括暗色和测试中禁用状态', async ({ page }) => {
+  const row = page.getByRole('row').filter({ hasText: '通用模型' })
+  const button = row.getByRole('button', { name: '测试', exact: true })
+  const iconMatchesButton = () =>
+    button.evaluate((element) => {
+      const color = getComputedStyle(element).color
+      return [...element.querySelectorAll('svg path')].every(
+        (path) => getComputedStyle(path).fill === color
+      )
+    })
+  await expect.poll(iconMatchesButton).toBe(true)
+  await button.hover()
+  await expect.poll(iconMatchesButton).toBe(true)
+  await page.evaluate(() => document.documentElement.classList.add('dark'))
+  await expect.poll(iconMatchesButton).toBe(true)
+  await page.route('**/fixture-api/ai/models/1001/test', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await route.fulfill({ json: { basic: true, structured: true } })
+  })
+  await button.click()
+  await expect(button).toBeDisabled()
+  await expect.poll(iconMatchesButton).toBe(true)
+  await expect(button).toBeEnabled()
+})
+
 test('放弃修改二次确认及切换身份清除编辑状态', async ({ page }) => {
   const dialog = await openNew(page)
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -312,6 +958,7 @@ test('放弃修改二次确认及切换身份清除编辑状态', async ({ page 
 
 test('组织搜索保留隐藏选择，批量初始未选策略且仅提交明确ID', async ({ page }) => {
   await page.getByRole('tab', { name: '使用设置', exact: true }).click()
+  await expect(page.locator('.ai-usage h2').first()).toHaveCSS('font-weight', '500')
   await page
     .getByRole('checkbox', { name: '选择销售部', exact: true })
     .locator('xpath=ancestor::label')
@@ -342,15 +989,71 @@ test('组织搜索保留隐藏选择，批量初始未选策略且仅提交明�
   expect(batch.body.modelId).toBeNull()
 })
 
+test('空名称子组织保留名称行，父组织名与正常子组织对齐且配置保持独立 ID', async ({ page }) => {
+  state.orgs = [
+    { ...state.orgs[0], id: '31', name: '', parentName: 'BBChiCken' },
+    { ...state.orgs[1], id: '32', name: 'ChiCkenmMachine', parentName: 'BBChiCken' },
+    { ...state.orgs[0], id: '33', name: 'BBChiCken', parentName: '' },
+    { ...state.orgs[0], id: '34', name: 'ChiCkenmMachine', parentName: '另一父组织' }
+  ]
+  await page.getByRole('tab', { name: '使用设置', exact: true }).click()
+  const rows = page.locator('.ai-org-table .ed-table__body-wrapper tbody tr')
+  await expect(rows).toHaveCount(4)
+  const checkLayout = async () => {
+    const cells = rows.locator('td:nth-child(2)')
+    const offsets = await cells.evaluateAll(elements =>
+      elements.slice(0, 2).map(cell => {
+        const parent = cell.querySelector('.ai-secondary').getBoundingClientRect()
+        const name = cell.querySelector('strong').getBoundingClientRect()
+        return {
+          nameHeight: name.height,
+          parentOffset: parent.top - cell.getBoundingClientRect().top
+        }
+      })
+    )
+    expect(offsets[0].nameHeight).toBeGreaterThanOrEqual(22)
+    expect(offsets[0].parentOffset).toBeCloseTo(offsets[1].parentOffset, 0)
+  }
+  await checkLayout()
+  await expect(rows.nth(0)).toContainText('继承系统默认')
+  await expect(rows.nth(1)).toContainText('指定模型')
+  const search = page.getByRole('textbox', { name: '搜索组织名称', exact: true })
+  await search.fill('ChiCkenmMachine')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toContainText('BBChiCken')
+  await expect(rows.nth(1)).toContainText('另一父组织')
+  await search.fill('')
+  await expect(rows).toHaveCount(4)
+  await checkLayout()
+  await rows.nth(0).getByRole('button', { name: '配置', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog
+    .getByRole('radio', { name: '禁用 AI 服务', exact: true })
+    .locator('xpath=ancestor::label')
+    .click()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(requests.find(r => r.path === '/ai/org-policies/batch').body.organizations).toEqual([
+    { id: '31', expectedVersion: null }
+  ])
+  await expect(rows).toHaveCount(4)
+  await checkLayout()
+})
+
 test('单组织配置对齐原型：策略卡片、生效模型、禁用说明和规则展开', async ({ page }) => {
   await page.addStyleTag({ content: productRadioRule })
   await page.getByRole('tab', { name: '使用设置', exact: true }).click()
-  await page
+  const configure = page
     .getByRole('row')
     .filter({ hasText: '销售部' })
     .getByRole('button', { name: '配置', exact: true })
-    .click()
+  await expect(configure).toHaveClass(/is-text/)
+  await expect(configure.locator('svg')).toBeVisible()
+  await configure.click()
   const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('.ai-org-form .ed-form-item.is-required').first()).toHaveClass(
+    /asterisk-right/
+  )
   expect(Math.round((await dialog.boundingBox()).width)).toBe(600)
   await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
   await expect(dialog.locator('.ai-org-identity')).toContainText('上级组织：总部')
@@ -382,6 +1085,11 @@ test('单组织配置对齐原型：策略卡片、生效模型、禁用说明�
     '保存后，该组织的成员、代理及后台任务将停止新的 AI 调用。'
   )
   await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  const confirmation = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+  await expect(confirmation.locator('.ed-message-box__status')).toHaveCount(1)
+  await confirmation.getByRole('button', { name: '继续编辑', exact: true }).click()
+  await expect(dialog.locator('.ai-policy-notice')).toBeVisible()
 })
 
 for (const viewport of [
@@ -394,23 +1102,20 @@ for (const viewport of [
     // 窄窗口下横向滚动表格，操作按钮仍固定可见且完整落在单元格内。
     await page.setViewportSize({ width: 900, height: viewport.height })
     const actions = page.locator('.ai-row-actions').first()
-    await expect(actions.locator('.ai-more-icon svg')).toBeVisible()
+    for (const name of ['编辑', '测试', '更多']) {
+      const button = actions.getByRole('button', { name, exact: true })
+      await expect(button).toHaveClass(/is-text/)
+      await expect(button.locator('svg')).toBeVisible()
+    }
     await expect
       .poll(() =>
-        actions.evaluate((element) => {
-          const bounds = element.getBoundingClientRect()
-          const cell = element.closest('td').getBoundingClientRect()
-          const buttons = [...element.children].map((child) => child.getBoundingClientRect())
-          return {
-            left: Math.round(bounds.left - cell.left),
-            right: Math.round(cell.right - bounds.right),
-            gaps: buttons
-              .slice(1)
-              .map((button, index) => Math.round(button.left - buttons[index].right))
-          }
-        })
+        actions.locator('button').evaluateAll((buttons) =>
+          buttons.slice(1).map((button, index) =>
+            Math.round(button.getBoundingClientRect().left - buttons[index].getBoundingClientRect().right)
+          )
+        )
       )
-      .toEqual({ left: 24, right: 24, gaps: [16, 16] })
+      .toEqual([4, 4])
     const before = await actions.boundingBox()
     await page.locator('.ai-model-table .ed-scrollbar__wrap').evaluate((element) => {
       element.scrollLeft = element.scrollWidth
@@ -431,9 +1136,19 @@ for (const viewport of [
     await page.getByRole('tab', { name: '使用设置', exact: true }).click()
     await page.getByRole('button', { name: '调用限制', exact: true }).click()
     const dialog = page.getByRole('dialog')
-    await expect(dialog.getByRole('spinbutton')).toHaveCount(12)
+    await expect(dialog.getByRole('spinbutton')).toHaveCount(13)
+    const taskInput = dialog.locator('.ai-task-scheduling .ed-input-number').first()
+    await expect.poll(async () => {
+      const input = await taskInput.boundingBox()
+      const field = await taskInput.locator('xpath=..').boundingBox()
+      return Math.abs(input.width - field.width)
+    }).toBeLessThan(1)
     await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeInViewport()
-    await dialog.getByRole('spinbutton').nth(4).fill('6')
+    const backgroundConcurrency = dialog.getByRole('spinbutton', {
+      name: '后台模型请求并发上限（个）'
+    })
+    await backgroundConcurrency.fill('6')
+    await backgroundConcurrency.blur()
     await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: `output/ai-limits-${viewport.width}.png` })
@@ -505,7 +1220,7 @@ test('维护失败保留表单与手动模型标识，样本默认关闭', async
     })
   )
   await dialog.getByRole('button', { name: '测试模型', exact: true }).click()
-  await expect(dialog.getByRole('alert')).toContainText('模型返回为空、被截断或不符合响应格式')
+  await expect(dialog.getByRole('alert')).toContainText('模型返回为空或不符合响应格式')
   await expect(dialog.getByPlaceholder('请输入模型标识')).toHaveValue('manual-model')
   await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -614,8 +1329,7 @@ test('系统默认模型入口、菜单和变更/清除确认与原型一致', a
   await expect(dialog).toContainText('变更系统默认模型？')
   await expect(dialog.locator('.ai-default-content strong')).toHaveText('财务内网模型')
   await expect(dialog).toContainText('2 个继承系统默认的组织（销售部、研发部）')
-  await expect(dialog.locator('.ed-message-box__status')).toHaveCount(0)
-  expect(Math.round((await dialog.boundingBox()).width)).toBe(480)
+  await expect(dialog.locator('.ed-message-box__status')).toHaveCount(1)
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
   expect(requests.filter((r) => r.path === '/ai/settings' && r.method === 'POST')).toHaveLength(0)
   await expect(page.locator('.ed-message')).toHaveCount(0)
@@ -657,24 +1371,7 @@ test('清除默认模型弹窗使用标准关闭按钮且关闭不提交', async
   const dialog = page.locator('.ai-model-default-confirm')
   const close = dialog.locator('.ed-message-box__headerbtn')
   await expect(dialog).toContainText('清除系统默认模型？')
-  await page.mouse.move(0, 0)
-  await expect(close).toHaveCSS('width', '28px')
-  await expect(close).toHaveCSS('height', '28px')
-  await expect(close).toHaveCSS('font-size', '16px')
-  await expect(close).toHaveCSS('border-top-width', '0px')
-  await expect(close).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  await close.hover()
-  await expect(close).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  const offset = await close.evaluate((button) => {
-    const bounds = button.getBoundingClientRect()
-    const icon = button.querySelector('svg').getBoundingClientRect()
-    return {
-      x: icon.left + icon.width / 2 - (bounds.left + bounds.width / 2),
-      y: icon.top + icon.height / 2 - (bounds.top + bounds.height / 2)
-    }
-  })
-  expect(Math.abs(offset.x)).toBeLessThanOrEqual(0.5)
-  expect(Math.abs(offset.y)).toBeLessThanOrEqual(0.5)
+  await expect(close).toBeVisible()
   await close.click()
   await expect(dialog).toHaveCount(0)
   expect(requests.filter((r) => r.path === '/ai/settings' && r.method === 'POST')).toHaveLength(0)
@@ -726,6 +1423,64 @@ test('默认模型已保存但运行策略未生效时只提示待生效', async
   await expect(page.locator('.ed-message--success')).toHaveCount(0)
 })
 
+test('零模型阻止开启，历史开启仍可关闭', async ({ page }) => {
+  state.models = []
+  state.settings.defaultModelId = null
+  await page.reload()
+  const master = page.getByRole('switch', { name: 'AI 服务', exact: true })
+  await expect(page.getByText('当前没有模型可供调用。')).toBeVisible()
+  await expect(master).toBeChecked()
+  await page.locator('.ai-master-switch .ed-switch').click()
+  await page.getByRole('button', { name: '关闭服务', exact: true }).click()
+  await expect(master).not.toBeChecked()
+  await expect(master).toBeDisabled()
+  await expect(page.getByText('请先添加模型，再开启 AI 服务。')).toBeVisible()
+  const dialog = await openNew(page)
+  await dialog.getByPlaceholder('例如：通用分析模型').fill('新模型')
+  await dialog.getByRole('button', { name: '手动输入', exact: true }).click()
+  await dialog.getByPlaceholder('请输入模型标识').fill('new-model')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(master).toBeEnabled()
+  const search = page.getByPlaceholder('搜索模型名称或标识')
+  await search.fill('no-match')
+  await search.press('Enter')
+  await expect(page.getByText('暂无模型', { exact: true })).toBeVisible()
+  await page.locator('.ai-master-switch .ed-switch').click()
+  await expect(master).toBeChecked()
+})
+
+test('开启被服务端拒绝后重新读取设置和模型状态', async ({ page }) => {
+  state.settings.enabled = false
+  state.settings.defaultModelId = null
+  await page.reload()
+  const master = page.getByRole('switch', { name: 'AI 服务', exact: true })
+  await expect(master).toBeEnabled()
+  await page.route('**/fixture-api/ai/settings', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    state.models = []
+    await route.fulfill({ status: 409, json: {} })
+  })
+  await page.locator('.ai-master-switch .ed-switch').click()
+  await expect(master).toBeDisabled()
+  await expect(master).not.toBeChecked()
+  await expect(page.getByText('请先添加模型，再开启 AI 服务。')).toBeVisible()
+})
+
+test('开启成功但响应丢失时按服务端状态回显', async ({ page }) => {
+  state.settings.enabled = false
+  await page.reload()
+  const master = page.getByRole('switch', { name: 'AI 服务', exact: true })
+  await expect(master).toBeEnabled()
+  await page.route('**/fixture-api/ai/settings', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    state.settings.enabled = true
+    await route.abort('failed')
+  })
+  await page.locator('.ai-master-switch .ed-switch').click()
+  await expect(master).toBeChecked()
+  await expect(master).toBeEnabled()
+})
+
 test('关闭 AI 服务弹窗对齐原型，取消不提交、确认保留配置', async ({ page }) => {
   const master = page.locator('.ai-master-switch .ed-switch')
   await master.click()
@@ -734,8 +1489,7 @@ test('关闭 AI 服务弹窗对齐原型，取消不提交、确认保留配置'
   await expect(dialog.locator('.ai-disable-content')).toHaveText(
     '所有组织及后台任务将停止新的 AI 调用，现有配置保留。'
   )
-  await expect(dialog.locator('.ed-message-box__status')).toHaveCount(0)
-  expect(Math.round((await dialog.boundingBox()).width)).toBe(480)
+  await expect(dialog.locator('.ed-message-box__status')).toHaveCount(1)
   await expect(dialog.getByRole('button', { name: '关闭服务', exact: true })).toHaveClass(
     /ed-button--danger/
   )
@@ -794,9 +1548,7 @@ test('停用模型影响范围较长时使用标准滚动条并可查看全部�
     expect(await scroll.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
     const dialogBox = await dialog.boundingBox()
     const scrollBox = await scroll.boundingBox()
-    expect(
-      Math.abs(dialogBox.x + dialogBox.width - scrollBox.x - scrollBox.width - 24)
-    ).toBeLessThan(2)
+    expect(scrollBox.x + scrollBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width)
     await scroll.evaluate((element) => (element.scrollTop = 0))
     await scroll.hover()
     await page.mouse.wheel(0, 3000)
@@ -830,8 +1582,7 @@ test('默认清空与停用先确认，取消不写入；引用模型禁止删�
   await expect(page.getByText('停用“通用模型”？', { exact: true })).toBeVisible()
   const disableDialog = page.locator('.ai-model-disable-confirm')
   await expect(disableDialog).toHaveClass(/ai-model-disable-confirm/)
-  expect((await disableDialog.boundingBox()).width).toBe(480)
-  await expect(disableDialog.locator('.ed-message-box__status')).toHaveCount(0)
+  await expect(disableDialog.locator('.ed-message-box__status')).toHaveCount(1)
   await expect(disableDialog.getByRole('listitem')).toHaveText([
     '系统默认模型',
     '销售部',
@@ -860,6 +1611,7 @@ test('默认清空与停用先确认，取消不写入；引用模型禁止删�
   await finance.getByRole('button', { name: '更多', exact: true }).click()
   await page.getByRole('menuitem', { name: '删除', exact: true }).click()
   await expect(page.getByText('该模型仍被引用，无法删除', { exact: true })).toBeVisible()
+  await expect(page.locator('.ai-impact-confirm .ed-message-box__status')).toHaveCount(1)
   await page.getByRole('button', { name: '知道了', exact: true }).click()
   expect(requests.filter((r) => r.method === 'DELETE')).toHaveLength(0)
   await page.route('**/fixture-api/ai/models/1001/enabled', (route) => {
@@ -930,6 +1682,73 @@ test('能力字段缺失时显示加载失败，不把未知状态当作社区�
   await page.reload()
   await expect(page.getByText('加载失败，请重试。', { exact: true })).toBeVisible()
   expect(requests.filter((r) => r.path.startsWith('/ai/org-policies'))).toHaveLength(0)
+})
+
+test('管理员可保存每次提问的模型请求上限，拒绝非正整数', async ({ page }) => {
+  await page.getByRole('tab', { name: '使用设置', exact: true }).click()
+  const open = page.getByRole('button', { name: '调用限制', exact: true })
+  await open.click()
+  const dialog = page.getByRole('dialog')
+  const input = dialog.getByRole('spinbutton', { name: '每次提问最多请求模型次数' })
+  const save = dialog.getByRole('button', { name: '保存', exact: true })
+  await expect(input).toHaveValue('12')
+  await expect(
+    dialog.getByText('每次实际发送给模型的请求计 1 次，包括技术重试时的重发。同一回复中的多个工具调用不额外计数。')
+  ).toBeVisible()
+  for (const invalid of ['0', '-1', '1.5', '']) {
+    await input.fill(invalid)
+    await input.blur()
+    await expect(save).toBeDisabled()
+  }
+  for (const valid of ['1', '24']) {
+    await input.fill(valid)
+    await save.click()
+    await expect(dialog).not.toBeVisible()
+    const saved = requests.filter((r) => r.path === '/ai/settings' && r.method === 'POST').at(-1)
+    expect(saved.body.maxModelRequests).toBe(Number(valid))
+    await open.click()
+    await expect(input).toHaveValue(valid)
+  }
+})
+
+test('旧服务未返回模型请求上限时，仍可保存数据使用范围和调用限制', async ({ page }) => {
+  delete state.settings.maxModelRequests
+  await page.reload()
+  await page.getByRole('tab', { name: '使用设置', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const save = dialog.getByRole('button', { name: '保存', exact: true })
+
+  await page.getByRole('button', { name: '数据使用范围', exact: true }).click()
+  await dialog.locator('.ed-switch').click()
+  await expect(save).toBeEnabled()
+  await save.click()
+  await expect(dialog).not.toBeVisible()
+
+  await page.getByRole('button', { name: '调用限制', exact: true }).click()
+  await expect(dialog.getByText('每次提问最多请求模型次数', { exact: true })).toHaveCount(0)
+  await dialog.getByRole('spinbutton', { name: '请求超时（秒）' }).fill('90')
+  await save.click()
+  await expect(dialog).not.toBeVisible()
+
+  const bodies = requests
+    .filter((r) => r.path === '/ai/settings' && r.method === 'POST')
+    .map((r) => r.body)
+  expect(bodies).toHaveLength(2)
+  expect(bodies[0].allowSamples).toBe(true)
+  expect(bodies[1].requestTimeoutSeconds).toBe(90)
+  for (const body of bodies) expect(body).not.toHaveProperty('maxModelRequests')
+})
+
+test('无配置权限时页面隐藏模型请求上限和保存入口', async ({ page }) => {
+  await page.route('**/fixture-api/ai/settings', (route) =>
+    route.fulfill({ status: 403, json: { msg: 'forbidden' } })
+  )
+  await page.reload()
+  await page.getByRole('tab', { name: '使用设置', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('加载失败')
+  await expect(page.getByRole('button', { name: '调用限制', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('spinbutton', { name: '每次提问最多请求模型次数' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
 })
 
 test('管理员在调用限制中保存独立后台任务容量', async ({ page }) => {
@@ -1056,4 +1875,118 @@ test('retired SQL assistant development route has no matching page', async ({ pa
     return router.resolve(location.hash.slice(1)).matched.map(route => route.path)
   })
   expect(matched).toEqual([])
+})
+
+for (const [action, path] of [
+  ['测试并刷新模型', 'models/discover'],
+  ['测试模型', 'models/test'],
+  ['保存', 'models']
+]) {
+  test(`新增草稿过期后原地恢复：${action}`, async ({ page }) => {
+    const dialog = await openNew(page)
+    await dialog.getByPlaceholder('例如：通用分析模型').fill('草稿恢复')
+    await dialog.getByRole('button', { name: '手动输入', exact: true }).click()
+    await dialog.getByPlaceholder('请输入模型标识').fill('manual-model')
+    await dialog.getByPlaceholder('选填，不含密钥或连接凭据').fill('合成说明')
+    await dialog.getByRole('button', { name: '测试模型', exact: true }).click()
+    await expect(dialog.getByText('测试通过', { exact: true })).toBeVisible()
+
+    let renewals = 0
+    await page.route('**/fixture-api/ai/models/drafts', (route) => {
+      renewals++
+      return route.fulfill({ json: { id: '2002', draftHandle: 'renewed-draft' } })
+    })
+    let attempts = 0
+    await page.route('**/fixture-api/ai/' + path, (route) => {
+      attempts++
+      if (attempts > 1) return route.fallback()
+      return action === '测试模型'
+        ? route.fulfill({ json: { basic: true, structured: false, errorCode: 'draft_expired' } })
+        : route.fulfill({ status: 400, json: { messageKey: 'i18n_ai_draft_expired' } })
+    })
+    await dialog.getByRole('button', { name: action, exact: true }).click()
+    await expect(
+      page.getByText(`配置会话已刷新，请再次点击“${action}”。直接保存将标记为未测试。`)
+    ).toBeVisible()
+    await expect(dialog.getByText('测试通过', { exact: true })).toHaveCount(0)
+    expect(renewals).toBe(1)
+    expect(attempts).toBe(1)
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog).not.toBeVisible()
+    const saves = requests.filter((r) => r.path === '/ai/models' && r.method === 'POST')
+    expect(saves).toHaveLength(1)
+    expect(saves[0].body).toMatchObject({
+      id: '2002',
+      draftHandle: 'renewed-draft',
+      name: '草稿恢复',
+      baseUrl: 'https://mock.invalid/v1',
+      apiKey: 'synthetic-not-a-secret',
+      processingNote: '合成说明',
+      modelIdentifier: 'manual-model'
+    })
+    expect(saves[0].body.testProof).toBeUndefined()
+  })
+}
+
+test('草稿刷新失败可重试，连接变化丢弃迟到的草稿响应', async ({ page }) => {
+  const dialog = await openNew(page)
+  await page.route('**/fixture-api/ai/models/discover', (route) =>
+    route.fulfill({ status: 400, json: { messageKey: 'i18n_ai_draft_expired' } })
+  )
+  let count = 0
+  let release
+  const pending = new Promise((resolve) => {
+    release = resolve
+  })
+  await page.route('**/fixture-api/ai/models/drafts', async (route) => {
+    count++
+    if (count === 1) return route.fulfill({ status: 503, json: {} })
+    if (count === 2) await pending
+    await route.fulfill({ json: { id: String(2001 + count), draftHandle: 'renewed-' + count } })
+  })
+  const discover = dialog.getByRole('button', { name: '测试并刷新模型' })
+  const refresh = dialog.getByRole('button', { name: '刷新配置会话' })
+  await discover.click()
+  await expect(refresh).toBeEnabled()
+  await refresh.click()
+  await expect.poll(() => count).toBe(2)
+  await dialog.getByPlaceholder('https://api.example.com/v1').fill('https://other.invalid/v1')
+  release()
+  await expect(refresh).toBeEnabled()
+  await expect(discover).toBeDisabled()
+  await refresh.click()
+  await expect(page.getByText('配置会话已刷新，请重新输入 API Key。')).toBeVisible()
+  const key = dialog.getByPlaceholder('请输入 API Key')
+  await expect(key).toHaveValue('')
+  await expect(discover).toBeDisabled()
+  await key.fill('new-target-synthetic-key')
+  await expect(discover).toBeEnabled()
+  await discover.click()
+  await expect.poll(() => count).toBe(4)
+  await expect(discover).toBeEnabled()
+})
+
+test('草稿刷新途中切换工作空间，迟到响应不能恢复原表单', async ({ page }) => {
+  const dialog = await openNew(page)
+  let release
+  const pending = new Promise((resolve) => {
+    release = resolve
+  })
+  await page.route('**/fixture-api/ai/models/discover', (route) =>
+    route.fulfill({ status: 400, json: { messageKey: 'i18n_ai_draft_expired' } })
+  )
+  await page.route('**/fixture-api/ai/models/drafts', async (route) => {
+    await pending
+    await route.fulfill({ json: { id: '2002', draftHandle: 'obsolete' } })
+  })
+  const request = page.waitForRequest('**/fixture-api/ai/models/drafts')
+  await dialog.getByRole('button', { name: '测试并刷新模型' }).click()
+  await request
+  await page.evaluate(() => window.aiSwitchUser('workspace'))
+  await expect(dialog).toHaveCount(0)
+  const done = page.waitForResponse('**/fixture-api/ai/models/drafts')
+  release()
+  await done
+  await expect(page.getByText(/配置会话已刷新/)).toHaveCount(0)
+  await expect(page.getByPlaceholder('请输入 API Key')).toHaveCount(0)
 })

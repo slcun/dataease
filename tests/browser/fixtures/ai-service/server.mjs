@@ -15,7 +15,7 @@ const server = await createServer({
   root: frontend,
   plugins: [
     vue(),
-    ...(metadata ? [require('vite-svg-loader')()] : []),
+    require('vite-svg-loader')(),
     {
       name: 'ai-fixture-entry',
       configureServer(server) {
@@ -36,7 +36,7 @@ const server = await createServer({
   resolve: {
     alias: [
       { find: '@/config/axios/error', replacement: path.join(root, 'bridge.js') },
-      ...['@/config/axios', '@/hooks/web/useI18n', '@/store/modules/user'].map((find) => ({
+      ...[/^@\/config\/axios$/, '@/hooks/web/useI18n', '@/store/modules/user'].map((find) => ({
         find,
         replacement: path.join(root, 'bridge.js')
       })),

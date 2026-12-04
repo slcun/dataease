@@ -13,6 +13,8 @@ import java.util.stream.Collectors;
 /** Search the local registration before inspecting a selected table's current physical structure. */
 @Component
 public class DatasetSqlSemanticTools {
+    private static final String TABLE_NOT_FOUND = AiToolProtocol.result(Map.of(
+            "status", "NO_MATCH", "code", "table_not_found", "nextTool", "search_physical_tables"));
     private final AiDatasourceTools metadata;
     private final DatasourceSemanticManage registry;
 
@@ -25,9 +27,10 @@ public class DatasetSqlSemanticTools {
         var definition = AiTool.readOnly("tools/dataset-sql.md", "get_table_fields", "table");
         return new AiTool<>(definition, (scope, args, active, deadline) -> {
             String table = args.get("table");
-            var structure = metadata.fields(scope, table, true);
+            var structure = metadata.editorFields(scope, table);
             active.run();
-            return AiToolProtocol.result(inspect(scope, table, structure));
+            if (structure == null) return TABLE_NOT_FOUND;
+            return AiToolProtocol.result(inspect(scope, structure.table(), structure));
         });
     }
 
@@ -40,9 +43,10 @@ public class DatasetSqlSemanticTools {
                 return AiToolProtocol.result(Map.of("status", "INVALID", "code", "fields"));
             var physical = metadata.namedFields(scope, table, names);
             active.run();
-            var selected = inspect(scope, table, physical).fields();
+            if (physical == null) return TABLE_NOT_FOUND;
+            var selected = inspect(scope, physical.table(), physical).fields();
             var found = selected.stream().map(FieldEvidence::name).collect(Collectors.toSet());
-            return AiToolProtocol.result(Map.of("source", "CURRENT_READ", "table", table, "fields", selected,
+            return AiToolProtocol.result(Map.of("source", "CURRENT_READ", "table", physical.table(), "fields", selected,
                     "absentFields", names.stream().filter(n -> !found.contains(n)).toList()));
         });
     }
@@ -54,11 +58,11 @@ public class DatasetSqlSemanticTools {
         var id = Long.valueOf(scope.resourceId());
         var registration = registry.list(id).tables().stream()
                 .filter(t -> t.active() && t.available() && table.equals(t.tableName())).findFirst().orElse(null);
-        var confirmed = new HashMap<String, FieldSemantic>();
+        var meanings = new HashMap<String, FieldSemantic>();
         if (registration != null) registry.detail(id, registration.id()).fields().stream()
-                .filter(FieldSemantic::confirmed).forEach(f -> confirmed.put(f.fieldName(), f));
+                .forEach(f -> meanings.put(f.fieldName(), f));
         var fields = physical.fields().stream().map(field -> {
-            var meaning = confirmed.get(field.name());
+            var meaning = meanings.get(field.name());
             if (meaning != null && (meaning.physicalType() == null || meaning.physicalType().isBlank()
                     || !meaning.physicalType().equalsIgnoreCase(field.type()))) meaning = null;
             var values = meaning == null || meaning.valueReferences() == null ? List.<ValueMeaning>of()
@@ -68,8 +72,8 @@ public class DatasetSqlSemanticTools {
                     meaning == null ? null : meaning.businessName(), meaning == null ? null : meaning.description(), values);
         }).toList();
         metadata.authorize(scope);
-        return new TableEvidence(table, true, registration != null && registration.confirmed() ? registration.description() : null,
-                registration != null && registration.confirmed() ? registration.grain() : null, fields);
+        return new TableEvidence(table, true, registration != null ? registration.description() : null,
+                registration != null ? registration.grain() : null, fields);
     }
 
     private record Match(String table, List<String> matchedTerms, boolean exact) {}
@@ -88,13 +92,11 @@ public class DatasetSqlSemanticTools {
                 if (!table.active() || !table.available()) continue;
                 var labels = new ArrayList<String>();
                 Collections.addAll(labels, table.tableName(), table.physicalLabel());
-                if (table.confirmed()) Collections.addAll(labels, table.description(), table.grain());
+                Collections.addAll(labels, table.description(), table.grain());
                 for (var field : fields.getOrDefault(table.tableName(), List.of())) {
                     Collections.addAll(labels, field.fieldName(), field.physicalComment());
-                    if (field.confirmed()) {
-                        Collections.addAll(labels, field.businessName(), field.description(), field.aliases());
-                        if (field.valueReferences() != null) field.valueReferences().forEach(value -> labels.add(value.meaning()));
-                    }
+                    Collections.addAll(labels, field.businessName(), field.description(), field.aliases());
+                    if (field.valueReferences() != null) field.valueReferences().forEach(value -> labels.add(value.meaning()));
                 }
                 var found = terms.stream().filter(term -> labels.stream().filter(Objects::nonNull)
                         .anyMatch(label -> label.toLowerCase(Locale.ROOT).contains(term.toLowerCase(Locale.ROOT)))).toList();

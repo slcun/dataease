@@ -99,6 +99,116 @@ public class Regression {
         }
     }
 
+    private static void createRegistration(CalciteProvider provider) throws Exception {
+        var source = datasource(200);
+        var root = provider.take().unwrap(org.apache.calcite.jdbc.CalciteConnection.class).getRootSchema();
+        Runnable original = provider.registerForCreate(source);
+        try {
+            provider.registerForCreate(source);
+            throw new AssertionError("duplicate create replaced an existing datasource");
+        } catch (DEException conflict) {
+            if (conflict.getCategory() != io.dataease.exception.ErrorCategory.CONFLICT) throw conflict;
+        }
+        assertTables(provider, 200);
+        var pinned = provider.captureEngineDataSource(source);
+        try (var connection = pinned.getConnection()) {
+            if (connection.isClosed()) throw new AssertionError("configured pool must be available");
+        }
+        var stale = datasource(200);
+        stale.setConfiguration(stale.getConfiguration() + " ");
+        try {
+            provider.captureEngineDataSource(stale);
+            throw new AssertionError("a stale engine configuration was accepted");
+        } catch (DEException conflict) {
+            if (conflict.getCategory() != io.dataease.exception.ErrorCategory.CONFLICT) throw conflict;
+        }
+        provider.update(source);
+        if (pinned == provider.captureEngineDataSource(source)) throw new AssertionError("pool was not replaced");
+        try (var ignored = pinned.getConnection()) {
+            throw new AssertionError("a retired pool resolved to the replacement engine");
+        } catch (java.sql.SQLException expected) {
+            // Closing the captured pool stops compensation from running on the replacement.
+        }
+        original.run();
+        assertTables(provider, 200);
+        provider.delete(deletion(200));
+        var owned = provider.registerForCreate(source);
+        owned.run();
+        owned.run();
+        if (root.getSubSchema(source.getSchemaAlias()) != null) throw new AssertionError("owned pool was not released");
+        System.out.println("PASS: create preserves existing and replacement pools, cleans only the owned registration");
+    }
+
+    private static void creationEnginePools(CalciteProvider provider) throws Exception {
+        var source = datasource(300);
+        var configured = new AtomicReference<io.dataease.datasource.dao.auto.entity.CoreDeEngine>();
+        var engines = new io.dataease.datasource.manage.EngineConfigManage() {
+            @Override
+            public io.dataease.datasource.dao.auto.entity.CoreDeEngine info() {
+                return configured.get();
+            }
+        };
+        var field = CalciteProvider.class.getDeclaredField("engineConfigManage");
+        field.setAccessible(true);
+        field.set(provider, engines);
+        configured.set(io.dataease.utils.BeanUtils.copyBean(
+                new io.dataease.datasource.dao.auto.entity.CoreDeEngine(), source));
+        javax.sql.DataSource original;
+        try (var workers = Executors.newFixedThreadPool(4)) {
+            var start = new CountDownLatch(1);
+            var captures = new ArrayList<Future<javax.sql.DataSource>>();
+            for (int i = 0; i < 8; i++) {
+                captures.add(workers.submit(() -> {
+                    start.await();
+                    return provider.captureCreationEngineDataSource(source);
+                }));
+            }
+            start.countDown();
+            original = captures.getFirst().get(5, TimeUnit.SECONDS);
+            for (var capture : captures) {
+                if (capture.get(5, TimeUnit.SECONDS) != original) {
+                    throw new AssertionError("concurrent initialization created multiple engine pools");
+                }
+            }
+        }
+        if (original != provider.captureCreationEngineDataSource(source)) {
+            throw new AssertionError("matching creation pool must be reused");
+        }
+        var changed = datasource(300);
+        changed.setConfiguration(changed.getConfiguration() + " ");
+        configured.set(io.dataease.utils.BeanUtils.copyBean(
+                new io.dataease.datasource.dao.auto.entity.CoreDeEngine(), changed));
+        var replacement = provider.captureCreationEngineDataSource(changed);
+        if (original == replacement) throw new AssertionError("stale creation pool was reused");
+        try (var ignored = original.getConnection()) {
+            throw new AssertionError("retired pool remained available for compensation");
+        } catch (java.sql.SQLException expected) {
+            // The old captured pool must never resolve to the replacement engine.
+        }
+        try {
+            provider.captureCreationEngineDataSource(source);
+            throw new AssertionError("superseded creation snapshot replaced the current engine");
+        } catch (DEException expected) {
+            if (expected.getCategory() != io.dataease.exception.ErrorCategory.CONFLICT) throw expected;
+        }
+        try {
+            provider.captureEngineDataSource(source);
+            throw new AssertionError("strict pool capture accepted a stale snapshot");
+        } catch (DEException expected) {
+            if (expected.getCategory() != io.dataease.exception.ErrorCategory.CONFLICT) throw expected;
+        }
+        if (provider.captureEngineDataSource(changed) != replacement) {
+            throw new AssertionError("rejected stale creation changed the current pool");
+        }
+        provider.delete(deletion(300));
+        var restored = provider.captureCreationEngineDataSource(changed);
+        try (var connection = restored.getConnection()) {
+            if (connection.isClosed()) throw new AssertionError("missing creation pool was not restored");
+        }
+        provider.delete(deletion(300));
+        System.out.println("PASS: creation restores current engine pools, serializes captures and rejects superseded snapshots");
+    }
+
     private static void concurrentRefreshAndTables(CalciteProvider provider) throws Exception {
         var start = new CountDownLatch(1);
         var done = new CountDownLatch(17);
@@ -408,6 +518,8 @@ public class Regression {
             System.out.println("Provider loaded from: "
                     + CalciteProvider.class.getProtectionDomain().getCodeSource().getLocation());
             provider.take();
+            createRegistration(provider);
+            creationEnginePools(provider);
             for (int id = 1; id <= ALIASES; id++) {
                 provider.update(datasource(id));
             }

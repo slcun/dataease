@@ -121,6 +121,7 @@ async function backend(page, options = {}) {
         ? "SELECT 2"
         : state.query || proposal,
       evidence: state.evidence,
+      candidateId: state.alternate ? "primary" : undefined,
     };
     if (path.endsWith("/executions")) {
       state.starts = (state.starts ?? 0) + 1;
@@ -168,18 +169,36 @@ async function backend(page, options = {}) {
         return reply({
           ...run,
           status: "FAILED",
-          recovery: { stepKind: "MODEL", technicalRetries: 0, corrections: 0 },
+          recovery: {
+            stepKind: state.failedKind ?? "MODEL",
+            technicalRetries: 0,
+            corrections: 0,
+          },
           cursor: 1,
-          events: [{ sequence: 1, type: "FAILED", error: "model_unavailable" }],
+          events: [{
+            sequence: 1,
+            type: "FAILED",
+            ...state.failed,
+            error: state.failed.error ?? "model_unavailable",
+          }],
         });
       completedResults.set(id, result);
+      const events = (state.tools ?? []).map((tool, index) => ({
+        sequence: index + 1,
+        type: "TOOL",
+        tool,
+      }));
+      events.push({ sequence: events.length + 1, type: "COMPLETED" });
       return reply({
         ...run,
         status: "COMPLETED",
-        cursor: 1,
-        events: [{ sequence: 1, type: "COMPLETED" }],
+        cursor: events.length,
+        events,
         metering: state.metering,
         result,
+        suggestions: state.alternate
+          ? [{ ...result, ...state.alternate, candidateId: "alternate" }, result]
+          : undefined,
       });
     }
     throw Error("Unexpected API: " + path);
@@ -368,17 +387,85 @@ test("availability and reauthorization control the editor entry and application"
   expect(state.checks).toBe(1);
   await assertUnrun(page, state);
 });
+for (const [code, stage, reason] of [
+  [
+    "tool_batch_limit",
+    "工具调用校验未通过",
+    "单次模型回复中的工具调用数量超过限制",
+  ],
+  ["duplicate_tool_call", "工具调用校验未通过", "模型重复请求了相同的工具调用"],
+  ["tool_result_limit", "工具结果处理未完成", "工具返回的数据超过大小限制"],
+  ["input_limit", "输入准备未完成", "本轮输入超过长度限制"],
+  ["output_limit", "输出处理未完成", "本轮输出超过长度限制"],
+  ["response_truncated", "输出处理未完成", "回答已被截断"],
+  ["timeout", "模型调用失败", "本轮执行超过允许的时间"],
+  ["upstream_failed", "模型调用阶段中断", "尚未确认具体原因"],
+  ["step_limit", "未完成", "本轮已向模型请求 3 次，达到上限 3 次"],
+]) {
+  test(
+    "SQL assistant identifies the phase and cause of " + code,
+    async ({ page }) => {
+      await backend(page, {
+        failed: { error: code, modelRequests: 3, maxModelRequests: 3 },
+      });
+      await enter(page);
+      await expand(page);
+      await ask(page);
+      const alert = control(page, "panel").getByRole("alert");
+      await expect(alert.locator("strong")).toHaveText(stage);
+      await expect(alert).toContainText(reason);
+    }
+  );
+}
+
+test("authentication failure directs the SQL author to the administrator and copies a standalone diagnostic", async ({
+  page,
+  context,
+}) => {
+  await backend(page, {
+    failed: { error: "provider_authentication", text: "private-model-payload" },
+  });
+  await enter(page);
+  await expand(page);
+  await ask(page);
+  const alert = control(page, "panel").getByRole("alert");
+  await expect(alert).toContainText(
+    "模型服务拒绝认证，请联系 AI 服务管理员核对该模型的 API Key 和访问权限。"
+  );
+  await expect(alert.locator("strong")).toHaveText("模型调用失败");
+  const copy = alert.getByRole("button", { name: "复制诊断信息" });
+  await expect(copy).toBeHidden();
+  await alert.getByText("诊断详情", { exact: true }).click();
+  await expect(alert).toContainText("执行编号（用于查询 AI 执行审计）");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await copy.click();
+  const blank = await context.newPage();
+  await blank.setContent('<textarea aria-label="诊断记录"></textarea>');
+  const record = blank.getByRole("textbox", { name: "诊断记录" });
+  await record.press("ControlOrMeta+v");
+  const diagnostic = await record.inputValue();
+  expect(diagnostic).toContain("SQL 助手");
+  expect(diagnostic).toContain("模型调用失败");
+  expect(diagnostic).toContain("模型服务拒绝认证");
+  expect(diagnostic).toContain(
+    "执行编号（用于查询 AI 执行审计）：run-session-1"
+  );
+  expect(diagnostic).not.toContain("private-model-payload");
+});
+
 test("failed and stopped executions preserve the active draft", async ({
   page,
 }) => {
-  const state = await backend(page, { failed: true });
+  const state = await backend(page, { failed: { error: "model_unavailable" } });
   await enter(page);
   await expand(page);
   await ask(page);
   const error = control(page, "panel").getByRole("article").getByRole("alert");
   await expect(error).toContainText("模型调用失败");
   await expect(error).toContainText("模型未配置、已停用或不可用");
-  await expect(error.getByRole("button", {name: "复制诊断信息"})).toBeVisible();
+  await expect(
+    error.getByRole("button", { name: "复制诊断信息" })
+  ).toBeHidden();
   await expect(control(page, "apply")).toHaveCount(0);
   state.failed = false;
   state.slow = true;
@@ -389,6 +476,99 @@ test("failed and stopped executions preserve the active draft", async ({
   await expect(control(page, "send")).toBeVisible();
   await expect(editor(page).locator(".cm-content")).toHaveText(initial);
   await assertUnrun(page, state);
+});
+test("a corrected table lookup explains the catalog miss and keeps both suggestions", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  await enter(page);
+  await expand(page);
+  await ask(page);
+  await expect(control(page, "apply")).toBeVisible();
+  state.tools = [
+    {
+      callId: "miss",
+      name: "get_table_fields",
+      status: "SUCCEEDED",
+      parameters: { table: '"other"."orders"' },
+      outcome: "NO_MATCH",
+      result: JSON.stringify({
+        status: "NO_MATCH",
+        code: "table_not_found",
+        nextTool: "search_physical_tables",
+      }),
+    },
+    {
+      callId: "hit",
+      name: "get_table_fields",
+      status: "SUCCEEDED",
+      parameters: { table: "orders" },
+      fieldCount: 5,
+    },
+  ];
+  await ask(page, "检查字段并生成 SQL");
+  await expect(control(page, "apply")).toHaveCount(2);
+  const process = control(page, "panel")
+    .getByRole("article")
+    .last()
+    .locator(".assistant-process");
+  await process.locator(":scope > summary").click();
+  await expect(process.locator(".tool-step > summary").first()).toContainText(
+    "当前表目录没有匹配项"
+  );
+  await expect(process.locator(".tool-step > summary").last()).toContainText(
+    "5 个字段"
+  );
+  expect(state.closes).toBe(0);
+});
+test("a failed metadata tool leaves earlier authorized SQL available", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  await enter(page);
+  await expand(page);
+  await ask(page);
+  await expect(control(page, "apply")).toBeVisible();
+  state.failedKind = "TOOL";
+  state.failed = { error: "invalid" };
+  await ask(page, "再查一次字段");
+  const panel = control(page, "panel");
+  await expect(
+    panel.getByRole("article").last().getByRole("alert")
+  ).toContainText("工具执行失败");
+  await expect(panel.getByRole("article")).toHaveCount(2);
+  await expect(control(page, "apply")).toHaveCount(1);
+  await control(page, "apply").click();
+  await page
+    .locator(".ed-message-box:visible")
+    .getByRole("button", { name: "确定", exact: true })
+    .click();
+  await expect(editor(page).locator(".cm-content")).toHaveText(proposal);
+  expect(state.closes).toBe(0);
+});
+test("revocation during a progress read clears protected history without offering resume", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  await enter(page);
+  await expand(page);
+  await ask(page);
+  await expect(control(page, "apply")).toBeVisible();
+  await page.route(
+    "**/fixture-api/ai/conversations/*/executions/*/events?**",
+    (route) =>
+      route.fulfill({ status: 403, json: { messageKey: "i18n_ai_forbidden" } })
+  );
+  await ask(page, "继续检查字段");
+  const panel = control(page, "panel");
+  const alert = panel.getByRole("alert");
+  await expect(alert).toContainText("进度读取中断");
+  await expect(panel.getByRole("article")).toHaveCount(0);
+  await expect.poll(() => state.closes).toBe(2);
+  await expect(panel.getByText("继续读取原执行", { exact: true })).toHaveCount(
+    0
+  );
+  await expect(editor(page).locator(".cm-content")).toHaveText(initial);
 });
 test("closing the real drawer discards its late result and any old turn", async ({
   page,
@@ -623,7 +803,7 @@ test("each suggestion expands its own table and field evidence", async ({
   await expect(fields.getByRole("columnheader")).toHaveText([
     "字段名",
     "字段类型",
-    "已确认业务语义",
+    "字段说明",
   ]);
   const field = fields.getByRole("row").filter({
     has: page.getByRole("rowheader", { name: "pay_code", exact: true }),
@@ -633,8 +813,13 @@ test("each suggestion expands its own table and field evidence", async ({
   await expect(meaning).toContainText("订单当前的付款状态");
   await expect(meaning).toContainText("P → 已支付");
   await expect(fields.getByText("支付状态", { exact: true })).toHaveCount(1);
-  for (const label of ["下单客户", "orders LEFT JOIN customers", "customers INNER JOIN orders", "MANY_TO_ONE",
-    "orders.tenant_id = customers.tenant_id", "orders.buyer_id = customers.cid"]) {
+  for (const label of [
+    "登记关联 · 下单客户 · MANY_TO_ONE",
+    "orders LEFT JOIN customers",
+    "customers INNER JOIN orders",
+    "orders.tenant_id = customers.tenant_id",
+    "orders.buyer_id = customers.cid",
+  ]) {
     await expect(evidence.first()).toContainText(label);
   }
   state.query = "SELECT count(*) FROM items";
@@ -645,11 +830,42 @@ test("each suggestion expands its own table and field evidence", async ({
   await expect(evidence.nth(1)).not.toContainText("pay_code");
   await expect(cards.first()).toContainText("每笔订单一行");
   for (const [index, sql] of [proposal, state.query].entries()) {
-    await expect(cards.nth(index).locator("summary, small, pre")).toContainText([
+    await expect(cards.nth(index).locator("summary, strong, small, pre")).toContainText([
       "用表与字段依据",
-      `建议 #${index + 1} · 按已确认支付口径汇总实付金额 · 建议 SQL（未运行）`,
+      `建议 #${index + 1} · 按已确认支付口径汇总实付金额`,
+      "建议 SQL（未运行）",
       sql,
     ]);
+  }
+  await assertUnrun(page, state);
+});
+
+test("multiple SQL candidates in one answer keep evidence next to their own SQL", async ({
+  page,
+}) => {
+  const state = await backend(page, {
+    evidence: [{ table: "orders", inspected: false, fields: [] }],
+    alternate: {
+      sql: "SELECT COUNT(*) FROM items",
+      evidence: [{ table: "items", inspected: false, fields: [] }],
+    },
+  });
+  await enter(page);
+  await expand(page);
+  await ask(page);
+  const answer = control(page, "panel").locator("article");
+  const cards = answer.locator(".suggestion");
+  await expect(cards).toHaveCount(2);
+  await expect(answer.locator(".sql-evidence")).toHaveCount(2);
+  for (const [i, { table, sql }] of [
+    { table: "items", sql: state.alternate.sql },
+    { table: "orders", sql: proposal },
+  ].entries()) {
+    const card = cards.nth(i);
+    const evidence = card.locator(".sql-evidence");
+    await evidence.locator("summary").click();
+    await expect(evidence.locator(".table-title code")).toHaveText([table]);
+    await expect(card.locator(".suggestion-code pre")).toHaveText(sql);
   }
   await assertUnrun(page, state);
 });

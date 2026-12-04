@@ -33,6 +33,7 @@ import org.apache.calcite.schema.impl.LongSchemaVersion;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.parser.SqlParser;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.dbcp2.BasicDataSource;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -51,6 +52,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.StampedLock;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -70,6 +72,21 @@ public class CalciteProvider extends Provider {
     // Only registry lookups and mutations hold this monitor. Never wait for a source or run SQL under it.
     private final Object schemaMonitor = new Object();
     private final ConcurrentMap<String, StampedLock> sourceLocks = new MapMaker().weakValues().makeMap();
+
+    private static final class RegisteredPool extends BasicDataSource {
+        private final String type;
+        private final byte[] configDigest;
+
+        RegisteredPool(DatasourceDTO source) {
+            type = source.getType();
+            configDigest = DigestUtils.sha256(source.getConfiguration());
+        }
+
+        boolean matches(DatasourceDTO source) {
+            return Objects.equals(type, source.getType())
+                    && Arrays.equals(configDigest, DigestUtils.sha256(source.getConfiguration()));
+        }
+    }
 
     private StampedLock sourceLock(String alias) {
         return sourceLocks.computeIfAbsent(alias, ignored -> new StampedLock());
@@ -138,6 +155,34 @@ public class CalciteProvider extends Provider {
             DEException.throwException("SQL bind parameter mismatch");
         }
         return sql.toString();
+    }
+
+    public DatasourceExecutionVersion engineExecutionVersion(DatasourceDTO engine, Consumer<DatasourceExecutionVersion> onProgress) {
+        return executionVersion(engine.getId(), engine.getType(), engine, onProgress);
+    }
+
+    public DatasourceExecutionVersion executionVersion(long id, String type) {
+        return executionVersion(id, type, snapshot -> {});
+    }
+
+    public DatasourceExecutionVersion executionVersion(long id, String type, Consumer<DatasourceExecutionVersion> onProgress) {
+        return executionVersion(id, type, null, onProgress);
+    }
+
+    private DatasourceExecutionVersion executionVersion(long id, String type, DatasourceDTO expectedEngine,
+                                                        Consumer<DatasourceExecutionVersion> onProgress) {
+        // Their JDBC metadata reports protocol compatibility. Avoid opening a connection solely for that.
+        if (Set.of("mongo", "kingbase", "gaussdb").contains(type)) {
+            return DatasourceExecutionVersion.unknown();
+        }
+        var observed = DatasourceExecutionVersion.unknown();
+        try (Connection connection = expectedEngine == null ? getConnectionFromPool(id)
+                : captureEngineDataSource(expectedEngine).getConnection()) {
+            observed = DatasourceExecutionVersion.readJdbc(connection, type, onProgress);
+        } catch (SQLException | DEException unavailable) {
+            // Preserve metadata obtained before a pool return failure.
+        }
+        return observed;
     }
 
     /**
@@ -483,7 +528,8 @@ public class CalciteProvider extends Provider {
         var listing = new DatasourceRequest();
         listing.setDatasource(schema);
         var tables = getTables(listing).stream().filter(t -> include.test(t.getTableName(), t.getName())).toList();
-        return new PhysicalTableCatalog(tables, name -> {
+        var namespace = PhysicalTableCatalog.configuredNamespace(schema.getType(), schema.getConfiguration());
+        return new PhysicalTableCatalog(namespace, tables, name -> {
             var request = new DatasourceRequest();
             request.setDatasource(schema);
             request.setDsList(Map.of(schema.getId(), schema));
@@ -728,7 +774,7 @@ public class CalciteProvider extends Provider {
 
         } catch (Exception e) {
             LogUtil.error(e);
-            DEException.throwException(e.getMessage());
+            DEException.throwException(e);
         }
         connectionObj.setConnection(conn);
         return connectionObj;
@@ -796,6 +842,7 @@ public class CalciteProvider extends Provider {
                         }
                         LogUtil.info("execWithPreparedStatement param[" + (i + 1) + "](" + datasourceRequest.getTableFieldWithValues().get(i).getColumnTypeName() + "): " + datasourceRequest.getTableFieldWithValues().get(i).getValue());
                     } catch (SQLException e) {
+                        if (datasourceRequest.getExecutionDeadline() != null) throw e;
                         throw new SQLException(e.getMessage() + ". VALUE: " + datasourceRequest.getTableFieldWithValues().get(i).getValue().toString() + " , TARGET TYPE: " + datasourceRequest.getTableFieldWithValues().get(i).getColumnTypeName());
                     }
                 }
@@ -811,6 +858,8 @@ public class CalciteProvider extends Provider {
             LogUtil.error(e);
             DEException.throwException("SQL ERROR: " + e.getMessage());
         } catch (Exception e) {
+            if (datasourceRequest.getExecutionDeadline() != null)
+                throw DEException.of(io.dataease.exception.ErrorCategory.UPSTREAM, "i18n_error_internal").causedBy(e);
             DEException.throwException("Datasource connection exception: " + e.getMessage());
         } finally {
             if (resultSet != null) {
@@ -1382,15 +1431,16 @@ public class CalciteProvider extends Provider {
         }
     }
 
-    private void replaceSchema(DatasourceSchemaDTO ds, SchemaPlus rootSchema) throws Exception {
+    private JdbcSchema replaceSchema(DatasourceSchemaDTO ds, SchemaPlus rootSchema) throws Exception {
         String alias = ds.getSchemaAlias();
         closeRegisteredPool(rootSchema, alias);
-        var pool = new BasicDataSource();
+        var pool = new RegisteredPool(ds);
         try {
             var schema = createSchema(ds, rootSchema, pool);
             synchronized (schemaMonitor) {
                 rootSchema.add(alias, schema);
             }
+            return schema;
         } catch (Exception | Error failure) {
             unregisterSchema(rootSchema, alias);
             try {
@@ -2164,7 +2214,7 @@ public class CalciteProvider extends Provider {
             stat = connection.createStatement();
             stat.setQueryTimeout(queryTimeout);
         } catch (Exception e) {
-            DEException.throwException(e.getMessage());
+            DEException.throwException(e);
         }
         return stat;
     }
@@ -2189,7 +2239,7 @@ public class CalciteProvider extends Provider {
                 }
                 stat.setQueryTimeout(queryTimeout);
             } catch (Exception e) {
-                DEException.throwException(e.getMessage());
+                DEException.throwException(e);
             }
             return stat;
         } else {
@@ -2252,6 +2302,50 @@ public class CalciteProvider extends Provider {
         buildSchema(datasourceSchemaDTO, calciteConnection.getRootSchema());
     }
 
+    /** Register a new alias and return a cleanup action bound to this exact pool. */
+    public Runnable registerForCreate(DatasourceDTO datasource) throws Exception {
+        Long id = Objects.requireNonNull(datasource.getId());
+        String alias = String.format(SQLConstants.SCHEMA, id);
+        var ds = new DatasourceSchemaDTO();
+        BeanUtils.copyBean(ds, datasource);
+        ds.setSchemaAlias(alias);
+        var root = take().unwrap(CalciteConnection.class).getRootSchema();
+        try (var access = new SchemaAccess()) {
+            access.acquire(sourceLock(alias).asWriteLock());
+            if (registeredSchema(root, alias) != null || Provider.getSessions().containsKey(id)
+                    || Provider.getLPorts().containsKey(id)) {
+                throw DEException.of(io.dataease.exception.ErrorCategory.CONFLICT, "i18n_error_conflict");
+            }
+            JdbcSchema created;
+            try {
+                created = replaceSchema(ds, root);
+            } catch (Exception | Error failure) {
+                releaseCreatedTunnel(id, Provider.getSessions().get(id), Provider.getLPorts().get(id));
+                throw failure;
+            }
+            var session = Provider.getSessions().get(id);
+            var port = Provider.getLPorts().get(id);
+            return () -> {
+                try (var cleanup = new SchemaAccess()) {
+                    cleanup.acquire(sourceLock(alias).asWriteLock());
+                    var current = registeredSchema(root, alias);
+                    if (current == null || current.unwrap(JdbcSchema.class) != created) return;
+                    closeRegisteredPool(root, alias);
+                    unregisterSchema(root, alias);
+                    releaseCreatedTunnel(id, session, port);
+                } catch (SQLException ex) {
+                    throw new IllegalStateException("Failed to release the created datasource pool", ex);
+                }
+            };
+        }
+    }
+
+    private void releaseCreatedTunnel(Long id, Session session, Integer port) {
+        if (Provider.getSessions().get(id) != session) return;
+        if (session != null && Provider.getSessions().remove(id, session)) session.disconnect();
+        if (port != null) Provider.getLPorts().remove(id, port);
+    }
+
     public void updateDsPoolAfterCheckStatus(DatasourceDTO datasourceDTO) throws DEException {
         DatasourceSchemaDTO datasourceSchemaDTO = new DatasourceSchemaDTO();
         BeanUtils.copyBean(datasourceSchemaDTO, datasourceDTO);
@@ -2312,6 +2406,53 @@ public class CalciteProvider extends Provider {
         return connection;
     }
 
+    /** Repair a missing or stale engine pool only from the current persisted creation snapshot. */
+    public javax.sql.DataSource captureCreationEngineDataSource(DatasourceDTO expected) throws Exception {
+        String alias = String.format(SQLConstants.SCHEMA, expected.getId());
+        try (var access = new SchemaAccess()) {
+            access.acquire(sourceLock(alias).asWriteLock());
+            var configured = engineConfigManage.info();
+            if (!Objects.equals(expected.getId(), configured.getId())
+                    || !Objects.equals(expected.getType(), configured.getType())
+                    || !Objects.equals(expected.getConfiguration(), configured.getConfiguration())) {
+                throw DEException.of(io.dataease.exception.ErrorCategory.CONFLICT, "i18n_error_conflict");
+            }
+            var root = take().unwrap(CalciteConnection.class).getRootSchema();
+            var source = registeredSchema(root, alias);
+            if (source != null && source.unwrap(JdbcSchema.class).getDataSource() instanceof RegisteredPool pool
+                    && pool.matches(expected)) {
+                return pool;
+            }
+            var ds = new DatasourceSchemaDTO();
+            BeanUtils.copyBean(ds, expected);
+            ds.setSchemaAlias(alias);
+            // A previous tunnel belongs to the old pool configuration as well.
+            releaseCreatedTunnel(expected.getId(), Provider.getSessions().get(expected.getId()),
+                    Provider.getLPorts().get(expected.getId()));
+            try {
+                return replaceSchema(ds, root).getDataSource();
+            } catch (Exception | Error failure) {
+                releaseCreatedTunnel(expected.getId(), Provider.getSessions().get(expected.getId()),
+                        Provider.getLPorts().get(expected.getId()));
+                throw failure;
+            }
+        }
+    }
+
+    /** Pin the exact registered pool; callers holding an old snapshot must not silently switch engines. */
+    public javax.sql.DataSource captureEngineDataSource(DatasourceDTO expected) throws SQLException {
+        String alias = String.format(SQLConstants.SCHEMA, expected.getId());
+        try (var access = new SchemaAccess()) {
+            access.acquire(sourceLock(alias).asReadLock());
+            var source = registeredSchema(take().unwrap(CalciteConnection.class).getRootSchema(), alias);
+            if (source != null && source.unwrap(JdbcSchema.class).getDataSource() instanceof RegisteredPool pool
+                    && pool.matches(expected)) {
+                return pool;
+            }
+            throw DEException.of(io.dataease.exception.ErrorCategory.CONFLICT, "i18n_error_conflict");
+        }
+    }
+
     private Connection getConnectionFromPool(Long dsId) {
         String alias = String.format(SQLConstants.SCHEMA, dsId);
         try (var access = new SchemaAccess()) {
@@ -2325,9 +2466,9 @@ public class CalciteProvider extends Provider {
             pool.setMaxWaitMillis(5 * 1000);
             return pool.getConnection();
         } catch (Exception e) {
-            DEException.throwException(Translator.get("i18n_invalid_connection") + e.getMessage());
+            throw new DEException(io.dataease.result.ResultCode.SYSTEM_INNER_ERROR.code(),
+                    Translator.get("i18n_invalid_connection") + e.getMessage()).causedBy(e);
         }
-        return null;
     }
 
     public void execDDL(DatasourceRequest datasourceRequest) throws Exception {

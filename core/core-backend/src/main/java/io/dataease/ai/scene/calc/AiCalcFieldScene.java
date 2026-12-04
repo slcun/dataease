@@ -1,5 +1,7 @@
 package io.dataease.ai.scene.calc;
 
+import io.dataease.ai.dialect.AiQueryDialect;
+import io.dataease.ai.dialect.DialectGuideTools;
 import io.dataease.ai.engine.conversation.AiConversationScene;
 import io.dataease.ai.engine.runtime.AiToolProtocol;
 import io.dataease.ai.tool.AiTool;
@@ -7,6 +9,7 @@ import io.dataease.ai.support.AiErrors;
 import io.dataease.ai.support.AiPromptResources;
 import io.dataease.ai.tool.datasource.AiDatasourceTools;
 import io.dataease.ai.tool.datasource.DatasetSqlSemanticTools;
+import io.dataease.ai.tool.datasource.SqlOutputFieldProof;
 import io.dataease.api.ai.conversation.AiConversationDtos.*;
 import io.dataease.api.ai.runtime.AiPromptFingerprint;
 import io.dataease.dataset.manage.DatasetDataManage;
@@ -19,10 +22,13 @@ public class AiCalcFieldScene implements AiConversationScene {
     private static final String INSTRUCTION = AiPromptResources.read("editor-calc-field.md");
     private static final String REVALIDATE = "revalidate_current_formula";
     private static final AiToolProtocol.Definition CURRENT_FORMULA = AiTool.readOnly("tools/editor.md", REVALIDATE);
+    private static final List<AiTool<AiQueryDialect.Dialect>> DIALECT_TOOLS = List.of(
+            DialectGuideTools.list(dialect -> dialect), DialectGuideTools.read(dialect -> dialect));
     private static final String PROPOSE = "propose_calc_field";
+    private static final String MANUAL_VALIDATION_REQUIRED = "MANUAL_VALIDATION_REQUIRED";
     private static final AiToolProtocol.Definition TOOL = AiTool.readOnly("tools/editor.md", PROPOSE, "expression", "name", "groupType", "deType");
     private record Draft(long target, String dataset, List<ResourceRevision> sources, Map<Long, CalcFieldAccess.Column> columns,
-                         CalcFieldAccess.Grant grant, boolean preserveType, String currentExpression) implements SceneState { }
+                         CalcFieldAccess.Grant grant, AiQueryDialect.Dialect dialect, String executionFingerprint, boolean preserveType, String currentExpression, boolean requiresManualValidation) implements SceneState { }
 
     private final io.dataease.ai.tool.sql.AiSqlStaticValidator sqlValidator = new io.dataease.ai.tool.sql.AiSqlStaticValidator();
 
@@ -30,23 +36,32 @@ public class AiCalcFieldScene implements AiConversationScene {
     public void close() { sqlValidator.close(); }
 
     private final AiDatasourceTools metadata;
+    private final AiQueryDialect dialects;
     private final DatasetSqlSemanticTools semanticTools;
     private final CalcFieldAccess access;
     private final DatasetDataManage preview;
+    private final SqlOutputFieldProof sqlOutputProof;
 
     public AiCalcFieldScene(AiDatasourceTools metadata, CalcFieldAccess access, DatasetDataManage preview,
-                            DatasetSqlSemanticTools semanticTools) {
+                            DatasetSqlSemanticTools semanticTools, AiQueryDialect dialects, SqlOutputFieldProof sqlOutputProof) {
         this.metadata = metadata;
+        this.dialects = dialects;
         this.semanticTools = semanticTools;
         this.access = access;
         this.preview = preview;
+        this.sqlOutputProof = sqlOutputProof;
     }
 
     @Override public String code() { return "dataset-calc-field"; }
     @Override public List<Resource> resources() { return List.of(); }
     @Override public Context resolve(String resourceId, String input) { throw AiErrors.error("invalid"); }
-    @Override public List<AiToolProtocol.Definition> tools() { return List.of(TOOL, CURRENT_FORMULA); }
-    @Override public AiToolProtocol.StepLimit toolStepLimit() { return AiToolProtocol.StepLimit.CALC_FIELD; }
+    @Override public List<AiToolProtocol.Definition> tools() { return List.of(TOOL, CURRENT_FORMULA, DIALECT_TOOLS.getFirst().definition(), DIALECT_TOOLS.getLast().definition()); }
+    @Override public int maxCallsPerReply() { return 4; }
+    @Override public boolean usesProposalAlternatives(List<AiToolProtocol.Call> calls) {
+        // Revalidation reports on the author's current draft and must run on its own.
+        if (calls.stream().anyMatch(call -> REVALIDATE.equals(call.name()))) throw AiErrors.error("unsupported");
+        return calls.stream().allMatch(call -> PROPOSE.equals(call.name()));
+    }
     @Override public boolean editorConversation() { return true; }
 
     @Override public Context resolve(Open editor) {
@@ -58,40 +73,54 @@ public class AiCalcFieldScene implements AiConversationScene {
             throw AiErrors.error("unsupported");
         var resource = metadata.resolve(editor.resourceId());
         boolean isCross = editor.isCross();
-        if (!isCross && !"mysql".equalsIgnoreCase(resource.type())) throw AiErrors.error("calc_dialect_manual");
-        var scope = AiDatasourceTools.Scope.editor(resource.id(), resource.revision(), isCross);
+        var execution = dialects.execution(resource.type(), isCross);
+        var baseDialect = execution.base();
+        if (!baseDialect.canGenerateDraft()) throw AiErrors.error("calc_dialect_manual");
         var draft = CalcFieldCanvas.copy(CalcFieldCanvas.json(input.dataset()));
-        var canvas = new CalcFieldCanvas(metadata, scope, sqlValidator);
+        var canvas = new CalcFieldCanvas(metadata, resource, isCross, sqlValidator, baseDialect.adapter(), sqlOutputProof);
         var saved = access.authorizedDataset(draft);
-        canvas.rebuild(draft, saved);
+        canvas.rebuild(draft, saved, input.sqlOutputEvidence());
         if (draft.getAllFields() == null || draft.getAllFields().size() > 256
                 || draft.getAllFields().stream().anyMatch(Objects::isNull)) throw AiErrors.error("invalid");
         var grant = access.grant(draft, canvas.columns, input.fieldId(), saved);
         if (canvas.hasDraftSql && (!grant.hidden().isEmpty() || grant.rowRestricted())) throw AiErrors.error("calc_sql_manual");
         CalcFieldInputs.checkNodes(draft.getUnion().getFirst(), grant);
+        draft.getAllFields().forEach(canvas::restoreOutputType);
         var semantics = new CalcFieldSemantics(canvas, semanticTools);
-        var fields = new CalcFieldInputs(draft, input.fieldId(), grant, canvas.columns, semantics);
+        var fields = new CalcFieldInputs(draft, input.fieldId(), grant, canvas.columns, baseDialect, semantics);
         var tableMeanings = semantics.tables();
+        var version = metadata.editorDatabaseVersion(resource, execution);
+        var dialect = dialects.withVersion(execution, version);
         // This is the author-selected editor text, including unfinished input. Only tool candidates execute.
         String basis = Objects.toString(editor.sql(), "");
-        String instruction = INSTRUCTION + "\n" + AiToolProtocol.result(Map.of(
-                "executionDialect", isCross ? "DataEase Calcite" : "MySQL", "fields", fields.projection,
+        var context = new LinkedHashMap<String, Object>(Map.of(
+                "executionDialect", dialect.displayName(), "dialectReferenceAvailable", dialect.supported(), "fields", fields.projection,
                 "tables", tableMeanings, "currentExpression", basis));
+        String guidance = AiDatasourceTools.addEditorDatabaseVersion(context, execution.type(), version);
+        String instruction = INSTRUCTION + guidance + "\n" + AiToolProtocol.result(context);
         String snapshot = CalcFieldCanvas.json(draft);
         // Bind every physical source revision. Discard the metadata caches after this open operation.
         var sources = canvas.sources.values().stream()
                 .map(s -> new ResourceRevision(s.resourceId(), s.revision(), isCross)).toList();
+        String executionFingerprint = execution.fingerprint(dialect);
         String revision = AiPromptFingerprint.of(new Prompt(snapshot + CalcFieldCanvas.json(fields.projection) + CalcFieldCanvas.json(tableMeanings)
-                + CalcFieldCanvas.json(sources) + grant.savedVersion() + input.fieldId()));
+                + CalcFieldCanvas.json(sources) + executionFingerprint + grant.savedVersion() + input.fieldId() + canvas.requiresManualValidation));
         return new Context(resource.id(), resource.name(), revision, instruction, null, isCross, null,
-                new Draft(input.fieldId(), snapshot, sources, Map.copyOf(canvas.columns), grant, Boolean.TRUE.equals(input.preserveType()),
-                        Objects.toString(input.currentExpression(), basis)));
+                new Draft(input.fieldId(), snapshot, sources, Map.copyOf(canvas.columns), grant, dialect, executionFingerprint, Boolean.TRUE.equals(input.preserveType()),
+                        Objects.toString(input.currentExpression(), basis), canvas.requiresManualValidation), version);
     }
 
     @Override public void authorize(Context context) {
         var scope = (Draft) context.sceneState();
-        for (var source : scope.sources())
-            metadata.authorize(new AiDatasourceTools.Scope(source.id(), source.revision(), source.isCross()));
+        for (var source : scope.sources()) {
+            var current = metadata.authorize(new AiDatasourceTools.Scope(source.id(), source.revision(), source.isCross()));
+            if (source.id().equals(context.resourceId())) {
+                var execution = dialects.execution(current.type(), source.isCross());
+                var dialect = dialects.withVersion(execution, context.executionVersion());
+                if (!scope.executionFingerprint().equals(execution.fingerprint(dialect)))
+                    throw AiErrors.error("scope_changed");
+            }
+        }
         var grant = access.grant(CalcFieldCanvas.copy(scope.dataset()), scope.columns(), scope.target());
         if (!grant.equals(scope.grant())) throw AiErrors.error("scope_changed");
     }
@@ -101,30 +130,35 @@ public class AiCalcFieldScene implements AiConversationScene {
         var clarification = new java.util.concurrent.atomic.AtomicReference<String>();
         return (name, args, active, deadline) -> {
             boolean current = REVALIDATE.equals(name);
-            if (!current && !PROPOSE.equals(name)) throw AiErrors.error("unsupported");
             active.run();
             authorize(context);
             if (clarification.get() != null) return clarification.get();
+            if (!current && !PROPOSE.equals(name))
+                return AiTool.execute(DIALECT_TOOLS, scope.dialect(), name, args, active, deadline);
             var draft = CalcFieldCanvas.copy(scope.dataset());
-            var fields = new CalcFieldInputs(draft, scope.target(), scope.grant(), scope.columns(), null);
+            var fields = new CalcFieldInputs(draft, scope.target(), scope.grant(), scope.columns(), scope.dialect(), null);
             String expression = current ? scope.currentExpression() : args.get("expression");
             String fieldName = args.get("name");
             String group = args.get("groupType");
             String type = args.get("deType");
             if (!current && (fieldName == null || fieldName.isBlank() || fieldName.length() > 128 || !("q".equals(group) || "d".equals(group))
                     || type == null || !type.matches("[012357]"))) return invalid();
-            String display;
+            CalcFieldInputs.Candidate candidate;
             try {
-                display = fields.candidate(expression, current ? 0 : Integer.parseInt(type), current || scope.preserveType());
+                candidate = fields.candidate(expression, current ? 0 : Integer.parseInt(type), current || scope.preserveType());
             } catch (CalcFieldInputs.Ambiguous ambiguity) {
                 String question = AiToolProtocol.result(Map.of("status", "CLARIFY_FIELD", "choices", ambiguity.options));
                 clarification.set(question);
                 return question;
             } catch (IllegalArgumentException invalid) { return invalid(); }
+            String display = candidate.display();
+            String bound = fields.target.getOriginName();
+            if (scope.requiresManualValidation() || candidate.needsManualValidation()) {
+                return AiToolProtocol.result(Map.of("status", MANUAL_VALIDATION_REQUIRED, "code", "", "expression", display, "boundExpression", bound));
+            }
             if (!fields.includePreviewFields(draft))
                 return verdict("PREVIEW_FAILED", "dataset_preview_failed", display);
             // Keep the diagnostic baseline independent of aliases/SQL expansion mutated by a failed preview.
-            String bound = fields.target.getOriginName();
             String snapshot = CalcFieldCanvas.json(draft);
             Runnable guard = () -> {
                 active.run();
@@ -138,7 +172,8 @@ public class AiCalcFieldScene implements AiConversationScene {
             } catch (Exception failure) {
                 guard.run();
                 checkPreviewAccess(failure);
-                if (!isExpressionError(failure, context.isCross())) return verdict("PREVIEW_FAILED", "preview_unavailable", display);
+                String reason = previewFailure(failure, scope.dialect().adapter(), false);
+                if (!"formula_execution_failed".equals(reason)) return verdict("PREVIEW_FAILED", reason, display);
                 // Only attribute a Provider error to this candidate if the same authorized preview
                 // succeeds with a neutral expression and all joins and siblings still present.
                 var baseline = CalcFieldCanvas.copy(snapshot);
@@ -148,7 +183,7 @@ public class AiCalcFieldScene implements AiConversationScene {
                 } catch (Exception other) {
                     guard.run();
                     checkPreviewAccess(other);
-                    return verdict("PREVIEW_FAILED", "dataset_preview_failed", display);
+                    return verdict("PREVIEW_FAILED", previewFailure(other, scope.dialect().adapter(), true), display);
                 }
                 guard.run();
                 return verdict("INVALID", "formula_execution_failed", display);
@@ -169,17 +204,22 @@ public class AiCalcFieldScene implements AiConversationScene {
         }
     }
 
-    private static boolean isExpressionError(Exception failure, boolean isCross) {
+    private static String previewFailure(Exception failure, String dialect, boolean neutralFormula) {
+        String expression = neutralFormula ? "dataset_preview_failed" : "formula_execution_failed";
         for (Throwable e = failure; e != null; e = e.getCause()) {
-            if (isCross && e instanceof org.apache.calcite.sql.validate.SqlValidatorException) return true;
-            if (e instanceof java.sql.SQLException sql) {
-                String state = sql.getSQLState();
-                // MySQL includes access denials in class 42. Accept only known expression diagnostics there.
-                if (state != null && (state.startsWith("22") || state.startsWith("42")
-                        && Set.of(1054, 1064, 1305, 1582).contains(sql.getErrorCode()))) return true;
+            if ("calcite".equals(dialect) && e instanceof org.apache.calcite.sql.validate.SqlValidatorException) return expression;
+            if (!(e instanceof java.sql.SQLException sql) || sql.getSQLState() == null) continue;
+            String state = sql.getSQLState();
+            if (state.startsWith("28")) return "preview_authentication_failed";
+            if ("42501".equals(state)) return "preview_permission_denied";
+            if (state.startsWith("08")) return "preview_connection_failed";
+            // A plugin can report a specific SQLSTATE without providing an AI dialect reference.
+            if (state.startsWith("22") || Set.of("42601", "42883", "42804", "42846").contains(state)) return expression;
+            if (!"pg".equals(dialect) && state.startsWith("42") && Set.of(1054, 1064, 1305, 1582).contains(sql.getErrorCode())) {
+                return expression;
             }
         }
-        return false;
+        return neutralFormula ? "dataset_preview_failed" : "preview_unavailable";
     }
 
     private static String verdict(String status, String reason, String expression) {
@@ -200,7 +240,11 @@ public class AiCalcFieldScene implements AiConversationScene {
         try {
             var feedback = CalcFieldCanvas.JSON.readTree(result);
             if ("CLARIFY_FIELD".equals(feedback.path("status").asText())) return result;
-            return AiToolProtocol.result(Map.of("status", feedback.path("status").asText(), "code", feedback.path("code").asText()));
+            var correction = new LinkedHashMap<String, Object>();
+            correction.put("status", feedback.path("status").asText());
+            correction.put("code", feedback.path("code").asText());
+            if (feedback.hasNonNull("function")) correction.put("function", feedback.get("function").asText());
+            return AiToolProtocol.result(correction);
         } catch (java.io.IOException malformed) { throw AiErrors.error("response_invalid"); }
     }
 
@@ -214,6 +258,7 @@ public class AiCalcFieldScene implements AiConversationScene {
             evidence.put("status", feedback.path("status").asText());
             if (feedback.hasNonNull("code") && !feedback.path("code").asText().isBlank())
                 evidence.put("code", feedback.get("code").asText());
+            if (feedback.hasNonNull("function")) evidence.put("function", feedback.get("function").asText());
             return evidence;
         } catch (java.io.IOException malformed) { throw AiErrors.error("response_invalid"); }
     }
@@ -253,7 +298,7 @@ public class AiCalcFieldScene implements AiConversationScene {
                 }
                 candidate = new CalcFieldSuggestion(expression, args.get("name"), args.get("groupType"),
                         args.get("deType").matches("[012357]") ? Integer.parseInt(args.get("deType")) : 0, status, feedback.path("code").asText(),
-                        canApply(status) ? feedback.path("boundExpression").asText(null) : null);
+                        canApply(status) ? feedback.path("boundExpression").asText(null) : null, feedback.path("function").asText(null));
             } catch (java.io.IOException malformed) { throw AiErrors.error("response_invalid"); }
         }
         return new Result(candidate == null ? "EXPLANATION" : "CALC_FIELD_SUGGESTION", text, null, context.resourceId(),
@@ -265,6 +310,7 @@ public class AiCalcFieldScene implements AiConversationScene {
     }
 
     static boolean canApply(String validation) {
-        return "DETAIL_PASS".equals(validation) || "NO_PREVIEW_ROWS".equals(validation) || "AGGREGATE_PLACEHOLDER".equals(validation);
+        return MANUAL_VALIDATION_REQUIRED.equals(validation) || "DETAIL_PASS".equals(validation)
+                || "NO_PREVIEW_ROWS".equals(validation) || "AGGREGATE_PLACEHOLDER".equals(validation);
     }
 }

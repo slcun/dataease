@@ -1,11 +1,22 @@
 package io.dataease.ai;
 
 import io.dataease.ai.scene.calc.CalcFieldExpression;
+import io.dataease.api.chart.dto.DeSortField;
 import io.dataease.api.dataset.union.DatasetGroupInfoDTO;
+import io.dataease.api.permissions.dataset.dto.DataSetRowPermissionsTreeDTO;
 import io.dataease.dataset.manage.DatasetDataManage;
 import io.dataease.dataset.manage.DatasetSQLManage;
 import io.dataease.dataset.manage.DatasetTableFieldManage;
 import io.dataease.datasource.provider.CalciteProvider;
+import io.dataease.datasource.provider.EsProvider;
+import io.dataease.engine.sql.SQLProvider;
+import io.dataease.engine.trans.Field2SQLObj;
+import io.dataease.engine.trans.Table2SQLObj;
+import io.dataease.engine.trans.Order2SQLObj;
+import io.dataease.engine.trans.WhereTree2Str;
+import io.dataease.extensions.view.dto.DatasetRowPermissionsTreeItem;
+import io.dataease.extensions.view.dto.DatasetRowPermissionsTreeObj;
+import io.dataease.extensions.datasource.model.SQLMeta;
 import io.dataease.exception.DEException;
 import io.dataease.i18n.Translator;
 import io.dataease.extensions.datasource.dto.ConnectionObj;
@@ -36,6 +47,15 @@ import java.util.Objects;
 public final class CalcFieldPreviewRegression {
     public static void main(String[] args) throws Exception {
         new Translator().setMessageSource(new StaticMessageSource());
+        for (String formula : List.of("MONTH([Order date])", "EXTRACT(MONTH FROM [Order date])")) {
+            String bound = CalcFieldExpression.bind(formula, "plugin", name -> "Order date".equals(name) ? "102" : null);
+            if (!bound.equals(formula.replace("[Order date]", "[102]")))
+                throw new AssertionError("Independent plugin month syntax lost its field binding: " + bound);
+        }
+        assertRejectedFormula("VENDOR_MONTH([Order date])", "plugin", "unsupported_formula_function");
+        assertRejectedFormula("MONTH([Order date], 1)", "plugin", "invalid_formula");
+        assertRejectedFormula("FROM_UNIXTIME([Order date])", "plugin", "unsupported_formula_function");
+        verifyEsPreviewProjection();
         boolean mysql = List.of(args).contains("--mysql");
         var data = new DatasetDataManage();
         var schema = new DatasourceSchemaDTO();
@@ -67,8 +87,14 @@ public final class CalcFieldPreviewRegression {
             }
         });
 
+        var failOnBorrow = new java.util.concurrent.atomic.AtomicInteger();
         try (var context = new GenericApplicationContext();
-             var pool = new BasicDataSource();
+             var pool = new BasicDataSource() {
+                 @Override public Connection getConnection() throws SQLException {
+                     if (failOnBorrow.get() > 0 && failOnBorrow.decrementAndGet() == 0) throw new SQLException("private-pool-error", "08001");
+                     return super.getConnection();
+                 }
+             };
              var calcite = DriverManager.getConnection("jdbc:calcite:lex=JAVA;caseSensitive=false;fun=all").unwrap(CalciteConnection.class)) {
             if (mysql) {
                 int port = Integer.parseInt(System.getenv("FIXTURE_MYSQL_PORT"));
@@ -152,16 +178,56 @@ public final class CalcFieldPreviewRegression {
                 if (!(expected.getCause() instanceof SQLException) || expected.getMessage().contains("UNKNOWN_FUNCTION"))
                     throw new AssertionError("preview must preserve a typed driver cause and expose a safe message", expected);
             }
+            // The first borrow discovers the database version. The second executes the preview.
+            for (int borrow : List.of(1, 2)) {
+                failOnBorrow.set(borrow);
+                try {
+                    data.previewCalcField(draft, 201, System.currentTimeMillis() + 10000);
+                    throw new AssertionError("Preview accepted an unavailable connection");
+                } catch (DEException expected) {
+                    Throwable cause = expected;
+                    while (cause != null && !(cause instanceof SQLException)) cause = cause.getCause();
+                    if (!(cause instanceof SQLException sql) || !"08001".equals(sql.getSQLState())
+                            || expected.getMessage().contains("private-pool-error"))
+                        throw new AssertionError("Borrow " + borrow + " must retain its SQLSTATE inside a safe preview error", expected);
+                }
+            }
             verifyMonths(data, schema);
             verifyEpochTimestamps(data, schema);
             verifyPhoneMask(data, schema);
             verifyTextPreviews(data, schema);
+            verifyTemporalFormatting(data, schema);
             System.out.println("PASS " + (mysql ? "MySQL" : "H2 MySQL mode") + " and Calcite return months 2 and 11");
             System.out.println("PASS manual and assistant previews convert Unix seconds and milliseconds on the single-source MySQL path");
             System.out.println("PASS " + (mysql ? "MySQL" : "H2 MySQL mode") + " and Calcite preview the expected masked phone");
             System.out.println("PASS JDBC and Calcite distinguish NULL, empty text, zero rows and query errors in both preview paths");
             System.out.println("PASS JDBC preview distinguishes direct/indirect aggregates, ordinary dash and failed query");
         }
+    }
+
+    private static void verifyTemporalFormatting(DatasetDataManage data, DatasourceSchemaDTO schema) throws Exception {
+        var source = field(101, 0, "created_at");
+        source.setDataeaseName("created_at");
+        source.setDeType(1);
+        source.setDeExtractType(1);
+        ReflectionTestUtils.setField(data, "datasetSQLManage", new DatasetSQLManage() {
+            @Override public Map<String, Object> getUnionSQLForEdit(DatasetGroupInfoDTO dto, ChartExtRequest request) {
+                return Map.of("sql", "SELECT TIMESTAMP '2026-02-22 14:30:59' AS created_at",
+                        "field", List.of(source), "dsMap", Map.of(11L, schema), "isFullJoin", false);
+            }
+        });
+        var target = field(202, 2, "");
+        target.setDeType(0);
+        var draft = new DatasetGroupInfoDTO();
+        draft.setIsCross(true);
+        draft.setPreviewFieldId(target.getId());
+        draft.setAllFields(List.of(source, target));
+        for (String formula : List.of("TO_CHAR([created_at], 'YYYY-MM-DD HH24:MI:SS')",
+                "CONCAT(CAST([created_at] AS DATE), ' ', CAST([created_at] AS TIME))")) {
+            target.setOriginName(CalcFieldExpression.bind(formula, "calcite", name -> "created_at".equals(name) ? "101" : null));
+            verifyPreviewRows(data, draft, target, "DETAIL_PASS", List.of("2026-02-22 14:30:59"));
+        }
+        System.out.println("PASS Calcite TO_CHAR and nested temporal CAST in manual and assistant previews");
     }
 
     private static void verifyTextPreviews(DatasetDataManage data, DatasourceSchemaDTO schema) throws Exception {
@@ -177,7 +243,7 @@ public final class CalcFieldPreviewRegression {
             }
         });
         for (boolean cross : List.of(false, true)) {
-            var target = field(202, 2, CalcFieldExpression.bind("''", cross, name -> null));
+            var target = field(202, 2, CalcFieldExpression.bind("''", dialect(cross), name -> null));
             target.setDeType(0);
             var draft = new DatasetGroupInfoDTO();
             draft.setIsCross(cross);
@@ -188,15 +254,15 @@ public final class CalcFieldPreviewRegression {
             target.setOriginName("NULLIF([101], [101])");
             verifyPreviewRows(data, draft, target, "DETAIL_PASS", Collections.singletonList(null));
             String label = CalcFieldExpression.bind("CONCAT(LEFT([标签], 2), '工单''s-', LOWER(SUBSTRING([标签], 3, 2)))",
-                    cross, name -> "标签".equals(name) ? "101" : null);
+                    dialect(cross), name -> "标签".equals(name) ? "101" : null);
             target.setOriginName(label);
             verifyPreviewRows(data, draft, target, "DETAIL_PASS", List.of("AB工单's-cd"));
-            target.setOriginName(CalcFieldExpression.bind("'Customer''s order reference for quarterly reporting'", cross, name -> null));
+            target.setOriginName(CalcFieldExpression.bind("'Customer''s order reference for quarterly reporting'", dialect(cross), name -> null));
             verifyPreviewRows(data, draft, target, "DETAIL_PASS", List.of("Customer's order reference for quarterly reporting"));
             for (String invalid : List.of("'['", "']'", "'\\'", "'$'", "'('", "')'", "'\n'",
                     "'DE_CALC_FIELD_PLACEHOLDER_101'", "'-DENS-'", "'unfinished",
                     "LEFT([标签])", "RIGHT([标签], 3, 4)")) {
-                assertInvalidFormula(invalid, cross);
+                assertRejectedFormula(invalid, dialect(cross), "invalid_formula");
             }
             emptyDataset.set(true);
             verifyPreviewRows(data, draft, target, "NO_PREVIEW_ROWS", List.of());
@@ -241,7 +307,7 @@ public final class CalcFieldPreviewRegression {
         });
         for (boolean cross : List.of(false, true)) {
             String expression = CalcFieldExpression.bind("concat(left([手机号],3),'****',right([手机号],4))",
-                    cross, name -> "手机号".equals(name) ? "101" : null);
+                    dialect(cross), name -> "手机号".equals(name) ? "101" : null);
             var mask = field(202, 2, expression);
             mask.setDeType(0);
             mask.setDeExtractType(0);
@@ -277,7 +343,7 @@ public final class CalcFieldPreviewRegression {
         String datetime = null;
         var ids = Map.of("秒", "101", "毫秒", "102");
         for (String formula : List.of("FROM_UNIXTIME([秒])", "FROM_UNIXTIME([毫秒] / 1000)")) {
-            target.setOriginName(CalcFieldExpression.bind(formula, false, ids::get));
+            target.setOriginName(CalcFieldExpression.bind(formula, "mysql", ids::get));
             assertVerdict(data, draft, target.getId(), "DETAIL_PASS");
             var manual = data.previewDataWithLimit(draft, 0, 1, false, false);
             if (!"DETAIL_PASS".equals(manual.get("validation"))) throw new AssertionError("Manual timestamp validation failed");
@@ -288,17 +354,19 @@ public final class CalcFieldPreviewRegression {
                 throw new AssertionError("Wrong timestamp conversion for " + formula + ": " + value);
             datetime = value.substring(0, 19); // Fractional precision varies between integer and decimal arguments in MySQL.
         }
-        assertInvalidFormula("FROM_UNIXTIME()", false);
-        assertInvalidFormula("FROM_UNIXTIME([秒], '%Y')", false);
-        assertInvalidFormula("FROM_UNIXTIME([秒])", true);
+        assertRejectedFormula("FROM_UNIXTIME()", "mysql", "invalid_formula");
+        assertRejectedFormula("FROM_UNIXTIME([秒], '%Y')", "mysql", "invalid_formula");
+        assertRejectedFormula("FROM_UNIXTIME([秒])", "calcite", "unsupported_formula_function");
     }
 
-    private static void assertInvalidFormula(String formula, boolean cross) {
+    private static String dialect(boolean cross) { return cross ? "calcite" : "mysql"; }
+
+    private static void assertRejectedFormula(String formula, String adapter, String expectedCode) {
         try {
-            CalcFieldExpression.bind(formula, cross, name -> "101");
-            throw new AssertionError("Invalid formula passed binding for cross=" + cross + ": " + formula);
+            CalcFieldExpression.bind(formula, adapter, name -> "101");
+            throw new AssertionError("Invalid formula passed binding for " + adapter + ": " + formula);
         } catch (IllegalArgumentException expected) {
-            if (!"invalid_formula".equals(expected.getMessage())) throw expected;
+            if (!expectedCode.equals(expected.getMessage())) throw expected;
         }
     }
 
@@ -332,6 +400,63 @@ public final class CalcFieldPreviewRegression {
                                       long fieldId, String expected) throws Exception {
         String verdict = data.previewCalcField(draft, fieldId, System.currentTimeMillis() + 10000);
         if (!expected.equals(verdict)) throw new AssertionError("field " + fieldId + ": " + verdict);
+    }
+
+    private static void verifyEsPreviewProjection() {
+        var source = new DatasourceSchemaDTO();
+        source.setType("es");
+        var sources = Map.of(11L, source);
+        var amount = field(101, 0, "amount");
+        amount.setType("LONG");
+        amount.setDataeaseName("f_amount");
+        var absolute = field(102, 2, "ABS([101])");
+        absolute.setDeType(3);
+        var asInteger = field(103, 2, "ABS([101])");
+        var converted = field(104, 0, "text_amount");
+        converted.setDeExtractType(0);
+        converted.setDeType(3);
+        converted.setDataeaseName("f_text_amount");
+        var fields = List.of(amount, absolute, asInteger, converted);
+        var sort = new DeSortField();
+        org.springframework.beans.BeanUtils.copyProperties(converted, sort);
+        sort.setOrderDirection("asc");
+        var item = new DatasetRowPermissionsTreeItem();
+        item.setType("item");
+        item.setField(amount);
+        item.setFilterType("logic");
+        item.setTerm("eq");
+        item.setValue("9007199254740993");
+        var tree = new DatasetRowPermissionsTreeObj();
+        tree.setItems(List.of(item));
+        tree.setLogic("and");
+        var permission = new DataSetRowPermissionsTreeDTO();
+        permission.setTree(tree);
+        for (boolean cross : List.of(false, true)) {
+            var meta = new SQLMeta();
+            Table2SQLObj.table2sqlobj(meta, null, "(SELECT amount, text_amount FROM orders)", cross);
+            Field2SQLObj.field2sqlObj(meta, fields, fields, cross, sources, null, null, null, false);
+            Order2SQLObj.getOrders(meta, List.of(sort), fields, cross, sources, null, null, null);
+            WhereTree2Str.transFilterTrees(meta, List.of(permission), fields, cross, sources, null, null, null);
+            String query = SQLProvider.createQuerySQLWithLimit(meta, false, false, false, 0, 4);
+            query = new EsProvider().rebuildSQL(query, meta, cross, sources);
+            if (cross) {
+                if (!query.contains("DECIMAL(31,8)") || !query.contains("DECIMAL(31,0)") || !query.contains("t_a_0.`f_amount`")) {
+                    throw new AssertionError("Cross-source projection lost its Calcite field binding or precision: " + query);
+                }
+            } else if (!query.startsWith("SELECT \"t_a_0\".\"amount\" AS") || query.contains("DECIMAL") || query.contains("f_amount") || !query.contains("ABS(\"t_a_0\".\"amount\")")
+                    || !query.contains("ORDER BY CAST(t_a_0.text_amount AS DOUBLE)") || !query.contains("WHERE \"t_a_0\".\"amount\" = '9007199254740993'")
+                    || !query.contains(" AS DOUBLE)") || !query.contains(" AS BIGINT)")) {
+                throw new AssertionError("ES preview cannot execute the projected numeric fields: " + query);
+            }
+        }
+        // A text field shown as a number must not acquire an approximate floating-point row permission comparison.
+        item.setField(converted);
+        var restricted = new SQLMeta();
+        Table2SQLObj.table2sqlobj(restricted, null, "(SELECT text_amount FROM orders)", false);
+        WhereTree2Str.transFilterTrees(restricted, List.of(permission), fields, false, sources, null, null, null);
+        if (!restricted.getWhereTrees().contains("DECIMAL(31,8)") || !restricted.getWhereTrees().contains("9007199254740993")) {
+            throw new AssertionError("ES row permission changed or omitted the exact comparison: " + restricted.getWhereTrees());
+        }
     }
 
     private static DatasetTableFieldDTO field(long id, int extField, String expression) {

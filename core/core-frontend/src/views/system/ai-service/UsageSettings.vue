@@ -6,6 +6,8 @@ import RetentionSettings from './RetentionSettings.vue'
 import LengthLimitInput from './LengthLimitInput.vue'
 import { ElMessage, ElMessageBox } from 'element-plus-secondary'
 import { CaretBottom } from '@element-plus/icons-vue'
+import { Icon } from '@/components/icon-custom'
+import icon_edit_outlined from '@/assets/svg/icon_edit_outlined.svg'
 import { useI18n } from '@/hooks/web/useI18n'
 import {
   getAiOrgs,
@@ -61,11 +63,17 @@ const effective = computed(() => {
 const formValue = () => JSON.stringify([mode.value, selectedModel.value, settingsDraft.value])
 const limits = [
   { key: 'requestTimeoutSeconds', min: 5, max: 300 },
+  { key: 'maxModelRequests', min: 1, max: 2147483647 },
   { key: 'maxInputChars', min: 0, max: 2147483647 },
   { key: 'maxOutputTokens', min: 0, max: 2147483647 },
   { key: 'interactiveConcurrency', min: 1, max: 20 },
   { key: 'backgroundConcurrency', min: 1, max: 20 }
 ] as const
+const supportedLimits = computed(() =>
+  limits.filter(
+    limit => limit.key !== 'maxModelRequests' || props.settings.maxModelRequests !== undefined
+  )
+)
 const validTaskScheduling = () => {
   const limits = settingsDraft.value?.taskScheduling
   return (
@@ -96,7 +104,10 @@ const valid = computed(() => {
   const s = settingsDraft.value
   return Boolean(
     s &&
-      limits.every(l => Number.isInteger(s[l.key]) && s[l.key] >= l.min && s[l.key] <= l.max) &&
+      supportedLimits.value.every(({ key, min, max }) => {
+        const value = s[key]
+        return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+      }) &&
       s.backgroundConcurrency <= s.interactiveConcurrency &&
       validTaskScheduling() &&
       s.retention &&
@@ -189,10 +200,12 @@ const close = async (done?: () => void) => {
     try {
       await ElMessageBox.confirm(tr('discard_text'), tr('discard_title'), {
         confirmButtonText: tr('discard'),
-        cancelButtonText: tr('keep_editing')
+        cancelButtonText: tr('keep_editing'),
+        type: 'warning'
       })
-    } catch {
-      return
+    } catch (error) {
+      if (error === 'cancel' || error === 'close') return
+      throw error
     }
   }
   drawer.value = ''
@@ -300,13 +313,15 @@ watch(
             ></template
           ></el-table-column
         >
-        <el-table-column :label="tr('operations')" min-width="100"
+        <el-table-column :label="tr('operations')" width="80" fixed="right"
           ><template #default="{ row }"
-            ><el-button link type="primary" @click="openOrg(row)">{{
-              tr('configure')
-            }}</el-button></template
-          ></el-table-column
-        >
+            ><el-tooltip effect="dark" :content="tr('configure')" placement="top">
+              <el-button text :aria-label="tr('configure')" @click="openOrg(row)">
+                <template #icon
+                  ><Icon><icon_edit_outlined class="svg-icon" /></Icon
+                ></template>
+              </el-button> </el-tooltip></template
+        ></el-table-column>
       </el-table>
     </section>
     <div class="ai-settings-cards">
@@ -364,6 +379,7 @@ watch(
       <el-form
         v-if="drawer === 'org' || drawer === 'batch'"
         label-position="top"
+        require-asterisk-position="right"
         :disabled="saving"
         class="ai-org-form"
       >
@@ -482,11 +498,22 @@ watch(
         :disabled="saving"
         class="ai-limits-form"
         ><p class="ai-secondary">{{ tr('length_hint') }}</p>
-        <el-form-item v-for="limit in limits" :key="limit.key" :label="tr(limit.key)"
+        <el-form-item v-for="limit in supportedLimits" :key="limit.key" :label="tr(limit.key)"
           ><LengthLimitInput
             v-if="limit.key === 'maxInputChars' || limit.key === 'maxOutputTokens'"
             v-model="settingsDraft[limit.key]"
             :label="tr(limit.key)" />
+          <template v-else-if="limit.key === 'maxModelRequests'">
+            <el-input
+              v-model.number="settingsDraft.maxModelRequests"
+              type="number"
+              :min="limit.min"
+              :max="limit.max"
+              step="1"
+              :aria-label="tr(limit.key)"
+            />
+            <p class="ai-secondary">{{ tr('model_requests_hint') }}</p>
+          </template>
           <el-input-number
             v-else
             v-model="settingsDraft[limit.key]"
@@ -519,6 +546,8 @@ watch(
   </div>
 </template>
 <style scoped lang="less">
+@import '@/views/system/common/setting-layout.less';
+
 .ai-usage {
   flex: 1;
   min-height: 0;
@@ -527,17 +556,13 @@ watch(
   gap: 16px;
 }
 h2 {
-  font-size: 16px;
-  line-height: 24px;
+  .setting-section-title();
   margin: 0 0 20px;
-  font-weight: 600;
 }
 .ai-org-card {
+  .setting-card();
   flex: 1;
   min-height: 240px;
-  padding: 24px;
-  background: var(--ed-bg-color);
-  border-radius: 12px;
   display: flex;
   flex-direction: column;
 }
@@ -574,6 +599,9 @@ h2 {
     padding: 16px 0;
   }
   strong {
+    display: block;
+    min-height: 22px;
+    line-height: 22px;
     font-weight: 500;
   }
 }
@@ -603,7 +631,7 @@ h2 {
 }
 .ai-org-form {
   .ed-form-item {
-    margin-bottom: 20px;
+    margin-bottom: 16px;
   }
   :deep(.ed-form-item__label) {
     height: auto;
@@ -781,9 +809,9 @@ h2 {
 }
 .ai-limits-form {
   .ed-form-item {
-    margin-bottom: 24px;
+    margin-bottom: 16px;
   }
-  .ed-input-number {
+  :deep(.ed-input-number) {
     width: 100%;
   }
 }
@@ -802,13 +830,6 @@ h2 {
 
   .ed-drawer__body {
     padding: 20px 24px;
-  }
-  .ed-drawer__footer .ed-button {
-    min-width: 0;
-    height: 32px;
-    padding: 4px 14px;
-    border-radius: 6px;
-    font-weight: 400;
   }
 }
 

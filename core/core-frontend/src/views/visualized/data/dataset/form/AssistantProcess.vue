@@ -3,13 +3,8 @@ import { computed } from 'vue'
 import AssistantToolResult from './AssistantToolResult.vue'
 import { useI18n } from '@/hooks/web/useI18n'
 import type { AiConversationTool } from '@/api/aiConversation'
-import { aiFailureKey } from '@/api/aiService'
-import {
-  parseToolResult,
-  toolOutcome,
-  type AnswerProcess,
-  type ProcessEntry
-} from './assistantProcess'
+import { conversationFailureReason } from './assistantFailure'
+import { toolOutcome, type AnswerProcess, type ProcessEntry } from './assistantProcess'
 
 const props = defineProps<{
   process: AnswerProcess
@@ -39,6 +34,8 @@ const verdict = (tool: AiConversationTool) => {
   if (tool.status === 'CANCELLED') return tr('tool_cancelled')
   if (tool.status === 'FAILED') return tr('tool_failed')
   switch (toolOutcome(tool)) {
+    case 'NO_MATCH':
+      return tr('table_no_match')
     case 'INVALID':
     case 'PREVIEW_FAILED':
       return tr('validation_rejected')
@@ -49,6 +46,8 @@ const verdict = (tool: AiConversationTool) => {
       return tr('empty_preview')
     case 'AGGREGATE_PLACEHOLDER':
       return tr('aggregate_placeholder')
+    case 'MANUAL_VALIDATION_REQUIRED':
+      return tr('calc_manual_validation_required')
     case 'NOT_RUN':
       return tr('unrun_sql')
     case 'CLARIFY_ROLE':
@@ -69,6 +68,8 @@ const actionLabel = (tool: AiConversationTool) => {
     search_semantics: ['search_registered_tables', params.terms],
     search_registered_tables: ['search_registered_tables', params.terms],
     search_physical_tables: ['search_physical_tables', params.terms],
+    list_dialect_topics: ['list_dialect_topics', params.query === '*' ? '' : params.query],
+    read_dialect_guide: ['read_dialect_guide', params.topic],
     read_sql_guide: ['read_sql_guide', params.topic],
     read_relations: [
       'read_relations',
@@ -121,7 +122,7 @@ const toggleTool = (entry: ProcessEntry) => {
           <div v-if="entry.tool.result">
             <dt>{{ tr('tool_result') }}</dt>
             <dd class="tool-value">
-              <pre>{{ format(parseToolResult(entry.tool.result)) }}</pre>
+              <AssistantToolResult :result="entry.tool.result" />
             </dd>
           </div>
           <div
@@ -140,12 +141,7 @@ const toggleTool = (entry: ProcessEntry) => {
           <div v-if="entry.error">
             <dt>{{ tr('tool_end_reason') }}</dt>
             <dd>
-              {{
-                entry.error === 'connection_interrupted'
-                  ? tr(entry.error)
-                  : t(`ai_service.${aiFailureKey(entry.error)}`)
-              }}
-              ({{ entry.error }})
+              {{ conversationFailureReason(entry.error) }}
             </dd>
           </div>
         </dl>

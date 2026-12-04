@@ -13,7 +13,7 @@ import { interactiveStoreWithOut } from '@/store/modules/interactive'
 import { useAppearanceStoreWithOut } from '@/store/modules/appearance'
 import { useEmbedded } from '@/store/modules/embedded'
 import { useLoading } from '@/hooks/web/useLoading'
-import { ElMessage, ElMessageBox } from 'element-plus-secondary'
+import { ElMessage } from 'element-plus-secondary'
 const { wsCache } = useCache()
 const permissionStore = usePermissionStoreWithOut()
 const interactiveStore = interactiveStoreWithOut()
@@ -34,6 +34,11 @@ const embeddedWindowWhiteList = [
 ]
 const embeddedRouteWhiteList = ['/dataset-embedded', '/dataset-form', '/dataset-embedded-form']
 router.beforeEach(async (to, from, next) => {
+  // 后台浏览器只持有当前任务的取数绑定，独立导出页无需初始化登录会话或菜单。
+  if (to.name === 'spreadsheet-export' && typeof window.querySpreadsheetExportData === 'function') {
+    next()
+    return
+  }
   const appearanceStore = useAppearanceStoreWithOut()
   if (['/chart-view'].includes(to.path) || to.path.startsWith('/de-link/')) {
     open()
@@ -131,9 +136,6 @@ router.beforeEach(async (to, from, next) => {
           }, {})
         }
         if (!pathValid(to.path) && to.path !== '/404' && !to.path.startsWith('/de-link')) {
-          if (to.path.startsWith('/sys-setting')) {
-            await noAdminPermission()
-          }
           const firstPath = getFirstAuthMenu()
           next({ path: firstPath || '/404' })
           return
@@ -165,9 +167,6 @@ router.beforeEach(async (to, from, next) => {
       await interactiveStore.initInteractive(true)
 
       if (!pathValid(to.path) && to.path !== '/404' && !to.path.startsWith('/de-link')) {
-        if (to.path.startsWith('/sys-setting')) {
-          await noAdminPermission()
-        }
         const firstPath = getFirstAuthMenu()
         next({ path: firstPath || '/404' })
         return
@@ -212,34 +211,6 @@ const noOrgPermission = (to: any) => {
     return false
   }
   return true
-}
-const noAdminPermission = async () => {
-  const promise = new Promise<void>((resolve, reject) => {
-    ElMessageBox.confirm('当前页面仅对 admin 开放, 即将跳转首页', {
-      confirmButtonType: 'primary',
-      type: 'warning',
-      confirmButtonText: '确定',
-      cancelButtonText: '',
-      autofocus: false,
-      showCancelButton: false,
-      showClose: false
-    })
-      .then(() => {
-        resolve()
-      })
-      .catch(() => {
-        reject()
-      })
-  })
-  return Promise.race([
-    promise,
-    new Promise<void>(resolve => {
-      setTimeout(() => {
-        ElMessageBox.close()
-        resolve()
-      }, 3000)
-    })
-  ])
 }
 router.afterEach(() => {
   done()

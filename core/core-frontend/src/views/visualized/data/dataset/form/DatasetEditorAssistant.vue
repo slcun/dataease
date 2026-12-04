@@ -7,7 +7,7 @@ import AssistantProcess from './AssistantProcess.vue'
 import AssistantSqlEvidence from './AssistantSqlEvidence.vue'
 import AssistantAnswer from '@/components/assistant/AssistantAnswer.vue'
 import AssistantFailure from './AssistantFailure.vue'
-import type { AnswerFailure } from './assistantFailure'
+import { conversationFailureReason, terminalFailure, type AnswerFailure } from './assistantFailure'
 import { applyProcessEvent, hasFormulaProposal, type AnswerProcess } from './assistantProcess'
 import useClipboard from 'vue-clipboard3'
 import { ElMessage, ElMessageBox } from 'element-plus-secondary'
@@ -56,10 +56,12 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const tr = (key: string) => t(`ai_conversation.${key}`)
 const canApplyCalcField = (validation: AiCalcFieldSuggestion['validation']) =>
+  validation === 'MANUAL_VALIDATION_REQUIRED' ||
   validation === 'DETAIL_PASS' ||
   validation === 'NO_PREVIEW_ROWS' ||
   validation === 'AGGREGATE_PLACEHOLDER'
 const validationLabel = (validation: AiCalcFieldSuggestion['validation']) => {
+  if (validation === 'MANUAL_VALIDATION_REQUIRED') return tr('calc_manual_validation_required')
   if (validation === 'NO_PREVIEW_ROWS') return tr('empty_preview')
   if (validation === 'AGGREGATE_PLACEHOLDER') return tr('aggregate_placeholder')
   return tr(validation === 'DETAIL_PASS' ? 'detail_pass' : 'calc_failed')
@@ -101,6 +103,7 @@ interface Turn {
   issue?: AnswerFailure
   recovery?: AiConversationEvents['recovery']
   result?: AiAssistanceResult
+  suggestions?: AiAssistanceResult[]
   status: string
 }
 const available = ref(false)
@@ -109,8 +112,8 @@ const input = ref('')
 const failure = ref('')
 const boundaryIssue = ref<AnswerFailure>()
 const turns = ref<Turn[]>([])
-// Positive numbers identify displayed turns.
-type BasisSource = number | 'draft' | 'preview' | 'none'
+type SuggestionSource = number | `${number}.${number}`
+type BasisSource = SuggestionSource | 'draft' | 'preview' | 'none'
 const selectedBasis = ref<BasisSource | 'auto'>('auto')
 const busy = ref(false)
 const applying = ref(false)
@@ -246,10 +249,13 @@ const publicFailure = (error: unknown, fallback: string) => {
   const body = error.response?.data
   const code = 'messageKey' in error ? error.messageKey?.replace(/^i18n_ai_/, '') : undefined
   const key = aiFailureKey(code || null)
-  let reason = key === 'test_failed' ? fallback : t('ai_service.' + key)
+  let reason = key === 'test_failed' ? fallback : conversationFailureReason(code)
   if (
     'category' in error &&
     error.category &&
+    error.category !== 'INTERNAL' &&
+    code !== 'provider_authentication' &&
+    code !== 'upstream_failed' &&
     body &&
     typeof body === 'object' &&
     'msg' in body &&
@@ -265,7 +271,7 @@ const fail = (error: unknown, turn?: Turn) => {
     emit('invalidate-preview')
     clearHistory()
   }
-  let message = tr('failed')
+  let message = turn ? tr('unknown_failure') : tr('failed')
   if (isRequestError(error) && error.response?.status === 403)
     message = t('ai_service.failure_forbidden')
   if (
@@ -293,9 +299,12 @@ const referencedTurn = (question: string, latest: number) => {
     ''
   )
   const digits = question.match(
-    /(?:建议|建議|suggestion|proposal)\s*#?\s*(\d+)|第\s*(\d+)\s*[轮輪版条條]/i
+    /(?:建议|建議|suggestion|proposal)\s*#?\s*(\d+(?:\.\d+)?)|第\s*(\d+)\s*[轮輪版条條]/i
   )
-  if (digits) return Number(digits[1] ?? digits[2])
+  if (digits) {
+    const value = digits[1] ?? digits[2]
+    return value.includes('.') ? (value as SuggestionSource) : Number(value)
+  }
   const ordinal = question.match(/第([一二三四五六七八九十]+)[轮輪版条條]/)?.[1]
   if (ordinal) {
     const numbers = '零一二三四五六七八九'
@@ -309,7 +318,33 @@ const referencedTurn = (question: string, latest: number) => {
 }
 const draftLabel = () => tr(props.calcFieldDraft ? 'current_formula' : 'current_sql')
 const noneLabel = () => tr(props.calcFieldDraft ? 'no_formula_reference' : 'no_sql_reference')
-const suggestionNumber = (index: number) => tr('numbered_suggestion') + ' #' + (index + 1)
+const suggestionNumber = (source: SuggestionSource) => tr('numbered_suggestion') + ' #' + source
+const turnSuggestions = (turn: Turn) => {
+  const suggestions = turn.suggestions ?? []
+  if (
+    turn.result &&
+    suggestionText(turn.result) &&
+    !suggestions.some(result => result.candidateId === turn.result?.candidateId)
+  ) {
+    return [...suggestions, turn.result]
+  }
+  return suggestions
+}
+const singleSqlSuggestion = (turn: Turn) => {
+  const suggestions = turnSuggestions(turn)
+  if (suggestions.length === 1 && suggestions[0].sql) return suggestions[0]
+}
+const primarySuggestion = (turn?: Turn) =>
+  turn && (suggestionText(turn.result) ? turn.result : turn.suggestions?.at(-1))
+const suggestionSource = (
+  turn: Turn,
+  index: number,
+  result: AiAssistanceResult
+): SuggestionSource =>
+  result === primarySuggestion(turn) ||
+  (!!result.candidateId && result.candidateId === primarySuggestion(turn)?.candidateId)
+    ? index + 1
+    : `${index + 1}.${turnSuggestions(turn).indexOf(result) + 1}`
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined
 const questionExcerpt = (question: string) => {
   const line = question.trim().replace(/\s+/g, ' ')
@@ -320,10 +355,9 @@ const questionExcerpt = (question: string) => {
     ? line
     : characters.slice(0, 8).join('') + '…' + characters.slice(-11).join('')
 }
-const suggestionLabel = (index: number) => {
-  const turn = turns.value[index]
-  const number = suggestionNumber(index)
-  const title = turn.result?.calcField ? turn.result.calcField.name : questionExcerpt(turn.question)
+const suggestionLabel = (turn: Turn, index: number, result: AiAssistanceResult) => {
+  const number = suggestionNumber(suggestionSource(turn, index, result))
+  const title = result.calcField ? result.calcField.name : questionExcerpt(turn.question)
   return title ? number + ' · ' + title : number
 }
 const selectedChoice = (turn: Turn, question: string) =>
@@ -342,10 +376,7 @@ const chooseBasis = (inputText: string, selection?: BasisSource) => {
   }
   if (selection === 'none') return { label: noneLabel(), sql: '' }
   if (selection === 'draft') return { label: draftLabel(), sql: props.readDraft() }
-  const latest = turns.value.reduce(
-    (last, turn, i) => (suggestionText(turn.result) ? i + 1 : last),
-    0
-  )
+  const latest = turns.value.reduce((last, turn, i) => (primarySuggestion(turn) ? i + 1 : last), 0)
   if (
     selection === undefined &&
     /(?:重新|再次|再|重)[新做]?\s*(?:校[验驗]|[验驗][证證]|檢查|检查).*?(?:当前|當前|草稿)|(?:revalidate|recheck|validate|check)\s+(?:the\s+)?(?:current|edited|draft)\b/i.test(
@@ -411,22 +442,35 @@ const chooseBasis = (inputText: string, selection?: BasisSource) => {
     const sql = props.readDraft()
     return { label: sql ? draftLabel() : noneLabel(), sql }
   }
-  const index = (requested ?? latest) - 1
-  const prior = turns.value[index]
-  if (requested !== undefined && !suggestionText(prior?.result)) return
+  const [number, alternate] = String(requested ?? latest)
+    .split('.')
+    .map(Number)
+  const index = number - 1
+  const turn = turns.value[index]
+  const result = alternate && turn ? turnSuggestions(turn)[alternate - 1] : primarySuggestion(turn)
+  const sql = suggestionText(result)
+  if (requested !== undefined && !sql) return
   if (
-    suggestionText(prior?.result) &&
+    result &&
+    sql &&
     (requested !== undefined ||
-      (prior.session?.resourceId === props.resourceId && prior.draftRevision === revision))
+      (turn.session?.resourceId === props.resourceId && turn.draftRevision === revision))
   ) {
+    const source = suggestionSource(turn, index, result)
     return {
-      label: suggestionLabel(index),
-      sql: suggestionText(prior.result)!,
-      prior
+      label: suggestionLabel(turn, index, result),
+      sql,
+      prior: {
+        turn,
+        result,
+        source,
+        number,
+        candidateNumber: typeof source === 'string' ? alternate : undefined
+      }
     }
   }
-  const sql = props.readDraft()
-  return { label: sql ? draftLabel() : noneLabel(), sql }
+  const draft = props.readDraft()
+  return { label: draft ? draftLabel() : noneLabel(), sql: draft }
 }
 const automaticBasis = computed(() => chooseBasis(input.value.trim()))
 const currentBasis = computed(() =>
@@ -440,15 +484,23 @@ const referenceHint = computed(() => {
 })
 const referenceOrigin = computed(() => {
   const basis = currentBasis.value
-  const index = basis?.prior
-    ? turns.value.indexOf(basis.prior)
-    : (basis?.frozenBasis?.number ?? 0) - 1
-  const turn = turns.value[index]
-  return turn && { numberLabel: suggestionNumber(index), questionId: turn.questionId }
+  if (basis?.prior)
+    return {
+      numberLabel: suggestionNumber(basis.prior.source),
+      questionId: basis.prior.turn.questionId
+    }
+  const { number, candidateNumber } = basis?.frozenBasis ?? {}
+  if (!number) return
+  const turn = turns.value[number - 1]
+  const source = candidateNumber ? (`${number}.${candidateNumber}` as const) : number
+  return turn && { numberLabel: suggestionNumber(source), questionId: turn.questionId }
 })
 const suggestionOptions = computed(() =>
   turns.value.flatMap((turn, index) =>
-    suggestionText(turn.result) ? [{ value: index + 1, label: suggestionLabel(index) }] : []
+    turnSuggestions(turn).map(result => ({
+      value: suggestionSource(turn, index, result),
+      label: suggestionLabel(turn, index, result)
+    }))
   )
 )
 const referenceOptions = computed(() => [
@@ -490,13 +542,18 @@ const calcScope = (draft?: AiCalcFieldDraft) => {
     )
   ])
 }
-const checkedSuggestion = async (turn: Turn, target: string, referenceOnly = false) => {
+const checkedSuggestion = async (
+  turn: Turn,
+  result: AiAssistanceResult,
+  target: string,
+  referenceOnly = false
+) => {
   const session = turn.session!
   if (props.calcFieldDraft && turn.calcScope !== calcScope(props.calcFieldDraft())) {
     throw new Error('scope_changed')
   }
   let checked: AiAssistanceResult
-  if (referenceOnly && failedFormula(turn.result)) {
+  if (referenceOnly && failedFormula(result)) {
     const page = await getConversationEvents(
       session.sessionId,
       turn.executionId!,
@@ -523,13 +580,15 @@ const checkedSuggestion = async (turn: Turn, target: string, referenceOnly = fal
       turn.executionId!,
       session.contextVersion,
       session.draftVersion,
-      target
+      target,
+      result.candidateId
     )
   }
   if (
+    (result.candidateId && checked.candidateId !== result.candidateId) ||
     checked.type !== (props.calcFieldDraft ? 'CALC_FIELD_SUGGESTION' : 'SQL_SUGGESTION') ||
     !suggestionText(checked) ||
-    suggestionText(checked) !== suggestionText(turn.result) ||
+    suggestionText(checked) !== suggestionText(result) ||
     checked.editorId !== editorId ||
     checked.resourceVersion !== session.resourceVersion ||
     checked.resourceId !== session.resourceId ||
@@ -572,32 +631,30 @@ const applyPage = (turn: Turn, page: AiConversationEvents) => {
     applyProcessEvent(turn, event)
     turn.cursor = event.sequence
     if (event.type === 'FAILED') {
-      const key = aiFailureKey(event.error ?? null)
       const tool = turn.process.entries.filter(entry => entry.tool).at(-1)?.tool
-      const kind = turn.recovery?.stepKind
-      let step: AnswerFailure['step'] = 'execution_step'
-      let reason = key === 'test_failed' ? tr('unknown_failure') : t(`ai_service.${key}`)
-      if (event.error === 'connection_interrupted') {
-        step = 'progress_step'
-        reason = tr('connection_interrupted')
-      } else if (kind === 'TOOL') step = 'tool_step'
-      else if (kind === 'MODEL') step = 'model_step'
-      turn.issue = { step, reason, tool: kind === 'TOOL' ? tool?.name : undefined }
+      turn.issue = terminalFailure(event, turn.recovery?.stepKind, tool)
     }
   }
   if (page.metering) turn.metering = page.metering
   turn.cursor = page.cursor
   turn.status = page.status
+  turn.suggestions = page.suggestions
   if (page.status === 'COMPLETED' && page.result) {
     if (turn.isRetry) {
       latestSession = turn.session
       latestRetryExecution = turn.executionId
     }
     turn.result = page.result
-    if (failedFormula(turn.result)) {
+    const formula = turn.result.calcField
+    if (formula && failedFormula(turn.result)) {
       turn.issue = {
         step: 'validation_step',
-        reason: tr(turn.result.calcField?.reason || 'unknown_failure')
+        reason:
+          formula.reason === 'unsupported_formula_function'
+            ? formula.function
+              ? t('ai_conversation.unsupported_formula_function', { name: formula.function })
+              : tr('invalid_formula')
+            : tr(formula.reason || 'unknown_failure')
       }
     }
     const options = page.result.type === 'EXPLANATION' && clarification(page.result.text)
@@ -702,7 +759,8 @@ const send = async () => {
       : basis.sql
       ? 'DRAFT'
       : 'NONE',
-    number: basis.prior ? turns.value.indexOf(basis.prior) + 1 : undefined,
+    number: basis.prior?.number,
+    candidateNumber: basis.prior?.candidateNumber,
     matchesDraft: draft === basis.sql
   }
   const token = version
@@ -737,7 +795,7 @@ const send = async () => {
   failure.value = input.value = ''
   try {
     const sql = basis.prior
-      ? suggestionText(await checkedSuggestion(basis.prior, source, true))!
+      ? suggestionText(await checkedSuggestion(basis.prior.turn, basis.prior.result, source, true))!
       : basis.sql
     if (!current()) return
     let opening = {
@@ -918,7 +976,11 @@ const retryAnswer = async (source: Turn) => {
       if (accessLost(error)) {
         fail(error)
         failure.value = ''
-        boundaryIssue.value = { step: 'submission_step', ...diagnostic }
+        boundaryIssue.value = {
+          step: 'retry_submission_step',
+          reason: diagnostic.reason,
+          retryRequestId: diagnostic.requestId
+        }
       } else {
         source.issue.retryMessage = diagnostic.reason
         source.issue.retryRequestId = diagnostic.requestId
@@ -994,13 +1056,13 @@ const stop = async () => {
   busy.value = true
   await stopRun(turn, version)
 }
-const copySuggestion = async (turn: Turn) => {
-  if (busy.value || applying.value || !suggestionText(turn.result)) return
+const copySuggestion = async (turn: Turn, result: AiAssistanceResult) => {
+  if (busy.value || applying.value) return
   const token = version
   applying.value = true
   try {
-    const result = await checkedSuggestion(turn, props.resourceId, true)
-    const text = suggestionText(result)
+    const checked = await checkedSuggestion(turn, result, props.resourceId, true)
+    const text = suggestionText(checked)
     if (token !== version || !text) return
     await toClipboard(text)
     ElMessage.success(t('data_set.copied_successfully'))
@@ -1010,8 +1072,8 @@ const copySuggestion = async (turn: Turn) => {
     if (token === version) applying.value = false
   }
 }
-const apply = async (turn: Turn) => {
-  const { session, executionId, result } = turn
+const apply = async (turn: Turn, result: AiAssistanceResult) => {
+  const { session, executionId } = turn
   if (busy.value || applying.value || !session || !executionId || !suggestionText(result)) return
   const token = version
   const draft = props.readDraft()
@@ -1050,7 +1112,7 @@ const apply = async (turn: Turn) => {
       }
     }
     if (token !== version) return
-    const checked = await checkedSuggestion(turn, source)
+    const checked = await checkedSuggestion(turn, result, source)
     if (token !== version) return
     if (
       draft !== props.readDraft() ||
@@ -1117,11 +1179,7 @@ const apply = async (turn: Turn) => {
           {{ tr('corrections') }} {{ turn.recovery.corrections }}
         </p>
         <div
-          v-if="
-            turn.baseSql.trim() ||
-            turn.process.entries.length ||
-            (turn.result?.type === 'SQL_SUGGESTION' && turn.result.sql)
-          "
+          v-if="turn.baseSql.trim() || turn.process.entries.length || singleSqlSuggestion(turn)"
           class="answer-details"
         >
           <details v-if="turn.baseSql.trim()" class="generation-basis">
@@ -1151,15 +1209,15 @@ const apply = async (turn: Turn) => {
             @detail-error="error => accessLost(error) && fail(error)"
           />
           <AssistantSqlEvidence
-            v-if="turn.result?.type === 'SQL_SUGGESTION' && turn.result.sql"
-            :tables="turn.result.evidence"
+            v-if="singleSqlSuggestion(turn)"
+            :tables="singleSqlSuggestion(turn)?.evidence"
           />
         </div>
         <AssistantAnswer
           v-if="turn.answer"
           :text="turn.answer"
-          :suggestion="suggestionText(turn.result)"
-          :formula-suggestion="turn.result?.type === 'CALC_FIELD_SUGGESTION'"
+          :suggestions="turnSuggestions(turn).map(result => suggestionText(result) ?? '')"
+          :formula-suggestion="!!calcFieldDraft"
         />
         <div v-if="turn.choices" class="clarification-choices">
           <el-button
@@ -1174,46 +1232,53 @@ const apply = async (turn: Turn) => {
             <span>{{ choice }}</span>
           </el-button>
         </div>
-        <div v-if="turn.result && suggestionText(turn.result)" class="suggestion">
+        <div
+          v-for="result in turnSuggestions(turn)"
+          :key="result.candidateId ?? 'final'"
+          class="suggestion"
+        >
+          <AssistantSqlEvidence
+            v-if="result.sql && turnSuggestions(turn).length > 1"
+            :tables="result.evidence"
+          />
           <div class="suggestion-code">
             <div class="suggestion-heading">
-              <strong class="suggestion-title">{{ suggestionLabel(index) }}</strong>
+              <strong class="suggestion-title">{{ suggestionLabel(turn, index, result) }}</strong>
               <small>{{
-                turn.result.calcField
-                  ? validationLabel(turn.result.calcField.validation)
-                  : tr('unrun_sql')
+                result.calcField ? validationLabel(result.calcField.validation) : tr('unrun_sql')
               }}</small>
-              <el-button text :disabled="busy || applying" @click="copySuggestion(turn)">
-                {{ tr(turn.result.calcField ? 'copy_formula' : 'copy_sql') }}
+              <el-button text :disabled="busy || applying" @click="copySuggestion(turn, result)">
+                {{ tr(result.calcField ? 'copy_formula' : 'copy_sql') }}
               </el-button>
             </div>
             <pre
-              :class="{ 'formula-preview': turn.result.calcField }"
-            ><code>{{ suggestionText(turn.result) }}</code></pre>
+              :class="{ 'formula-preview': result.calcField }"
+            ><code>{{ suggestionText(result) }}</code></pre>
           </div>
           <div class="suggestion-actions">
             <el-button
               type="primary"
-              :data-testid="turn.result.sql ? 'dataset-sql-assistant-apply' : undefined"
+              :data-testid="result.sql ? 'dataset-sql-assistant-apply' : undefined"
               :disabled="
                 busy ||
                 applying ||
-                (!!turn.result.calcField && !canApplyCalcField(turn.result.calcField.validation))
+                (!!result.calcField && !canApplyCalcField(result.calcField.validation))
               "
-              @click="apply(turn)"
+              @click="apply(turn, result)"
               >{{ tr('apply') }}</el-button
             >
             <el-button
               text
               :disabled="busy || applying"
               data-testid="dataset-sql-assistant-reference"
-              @click="selectedBasis = index + 1"
+              @click="selectedBasis = suggestionSource(turn, index, result)"
               >{{ tr('refer_to_suggestion') }}</el-button
             >
           </div>
         </div>
         <AssistantFailure
           v-if="turn.issue"
+          :assistant="title()"
           :issue="turn.issue"
           :execution-id="turn.executionId"
           :can-retry="turn.retryEligible && !!turn.attemptId"
@@ -1222,6 +1287,7 @@ const apply = async (turn: Turn) => {
             !!calcFieldDraft &&
             turn.status === 'FAILED' &&
             !turn.result?.calcField &&
+            !turn.suggestions?.length &&
             !hasFormulaProposal(turn.process)
           "
           @retry="retryAnswer(turn)"
@@ -1241,6 +1307,7 @@ const apply = async (turn: Turn) => {
       <template #notice>
         <AssistantFailure
           v-if="boundaryIssue"
+          :assistant="title()"
           :issue="boundaryIssue"
           :disabled="false"
           :no-formula="false"

@@ -3,27 +3,38 @@ package io.dataease.ai.tool.datasource;
 import io.dataease.ai.engine.runtime.AiToolProtocol;
 import io.dataease.ai.security.identity.AiAccess;
 import io.dataease.ai.support.AiErrors;
+import io.dataease.ai.support.AiPromptResources;
 import io.dataease.ai.tool.AiTool;
 
 import io.dataease.api.ds.DatasourceApi;
+import io.dataease.datasource.provider.DatasourceExecutionVersion;
+import io.dataease.ai.dialect.AiQueryDialect.Execution;
 import io.dataease.datasource.provider.PhysicalTableCatalog;
 import io.dataease.datasource.server.DatasourceMetadataSource;
 import io.dataease.extensions.datasource.dto.TableField;
+import io.dataease.extensions.datasource.vo.DatasourceConfiguration;
 import io.dataease.api.permissions.auth.api.InteractiveAuthApi;
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.constant.AuthEnum;
 import io.dataease.constant.BusiResourceEnum;
+import io.dataease.exception.DEException;
+import io.dataease.exception.ErrorCategory;
 import io.dataease.extensions.datasource.dto.DatasourceDTO;
 import io.dataease.extensions.datasource.dto.DatasetTableDTO;
 import io.dataease.extensions.datasource.dto.DatasetTableFieldRequest;
 import io.dataease.api.ai.runtime.AiPromptFingerprint;
 import io.dataease.model.BusiNodeRequest;
 import io.dataease.model.BusiNodeVO;
+import io.dataease.result.ResultCode;
 import io.dataease.system.manage.CorePermissionManage;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /** Shared authorized metadata operations and explicit model tools. No candidate SQL or data rows. */
 @Component
@@ -31,23 +42,37 @@ public class AiDatasourceTools {
     public record Resource(String id, String name) { }
     public static final class Scope {
         private final String resourceId, revision;
+        private final String dialectFingerprint;
         private final boolean isCross;
         private final TurnCatalog turnCatalog;
+        private final DatasourceExecutionVersion executionVersion;
 
         public Scope(String resourceId, String revision) { this(resourceId, revision, false); }
-        public Scope(String resourceId, String revision, boolean isCross) { this(resourceId, revision, isCross, null); }
-        private Scope(String resourceId, String revision, boolean isCross, TurnCatalog turnCatalog) {
+        public Scope(String resourceId, String revision, boolean isCross) { this(resourceId, revision, isCross, null, null, null); }
+        private Scope(String resourceId, String revision, boolean isCross, TurnCatalog turnCatalog, DatasourceExecutionVersion executionVersion, String dialectFingerprint) {
             this.resourceId = resourceId;
             this.revision = revision;
             this.isCross = isCross;
             this.turnCatalog = turnCatalog;
+            this.executionVersion = executionVersion;
+            this.dialectFingerprint = dialectFingerprint;
         }
         public static Scope editor(String id, String revision, boolean cross) {
-            return new Scope(id, revision, cross, new TurnCatalog());
+            return new Scope(id, revision, cross, new TurnCatalog(), null, null);
+        }
+        public static Scope editor(String id, String revision, boolean cross, @Nullable DatasourceExecutionVersion executionVersion, String dialectFingerprint) {
+            return new Scope(id, revision, cross, new TurnCatalog(), executionVersion, dialectFingerprint);
         }
         public String resourceId() { return resourceId; }
         public String revision() { return revision; }
+        @Nullable public String dialectFingerprint() { return dialectFingerprint; }
         public boolean isCross() { return isCross; }
+        @Nullable public DatasourceExecutionVersion executionVersion() { return executionVersion; }
+
+        /** Proposal lineage may reuse a field read's catalog without probing a datasource just to draft SQL. */
+        public String knownTable(String reference) {
+            return turnCatalog == null || turnCatalog.directory == null ? null : turnCatalog.directory.resolveTable(reference);
+        }
     }
 
     private static final class TurnCatalog {
@@ -75,6 +100,77 @@ public class AiDatasourceTools {
     @org.springframework.beans.factory.annotation.Autowired
     private DatasourceMetadataSource physical;
     protected PhysicalTableCatalog openCatalog(long id) { return physical.openCatalog(id); }
+
+    // A blocked driver must not queue additional editor opens or consume every request thread.
+    private final ThreadPoolExecutor versionReaders = new ThreadPoolExecutor(0, 4, 10, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false)
+                    .name("ai-datasource-version-", 0).factory());
+
+    @jakarta.annotation.PreDestroy
+    public void closeVersionReaders() { versionReaders.shutdownNow(); }
+
+    protected DatasourceExecutionVersion readExecutionVersion(long id, String expectedType, Consumer<DatasourceExecutionVersion> onPartial) {
+        return physical == null ? DatasourceExecutionVersion.unknown() : physical.executionVersion(id, expectedType, onPartial);
+    }
+
+    protected DatasourceExecutionVersion readEngineVersion(long id, String type, Consumer<DatasourceExecutionVersion> onPartial) {
+        return physical == null ? DatasourceExecutionVersion.unknown() : physical.engineExecutionVersion(id, type, onPartial);
+    }
+
+    /** The selected resource grants access to its execution version, including for an imported table. */
+    @Nullable
+    public DatasourceExecutionVersion editorDatabaseVersion(Datasource source, Execution execution) {
+        if (execution.cross()) return null;
+        var scope = new Scope(source.id(), source.revision());
+        authorize(scope);
+        var version = probeVersion(source, execution);
+        authorize(scope);
+        return version;
+    }
+
+    public static String addEditorDatabaseVersion(Map<String, Object> context, String executionType, @Nullable DatasourceExecutionVersion version) {
+        if (version == null) return "";
+        context.put("databaseVersion", version.version());
+        if ("sqlServer".equals(executionType)) context.put("databaseCompatibilityLevel", version.compatibilityLevel());
+        String guidance = "\n" + AiPromptResources.section("conversation.md", "singleSourceDatabaseVersion");
+        // Provider.getDialect renders both connectors with PostgresqlSqlDialect.DEFAULT, regardless of the instance mode.
+        if ("kingbase".equals(executionType) || "gaussdb".equals(executionType)) {
+            guidance += "\n" + AiPromptResources.read("dialects/shared/pg/postgresql-first.md");
+        }
+        return guidance;
+    }
+
+    private DatasourceExecutionVersion probeVersion(Datasource source, Execution execution) {
+        // SQL Server can return its version before the current database's compatibility query completes.
+        var confirmed = new AtomicReference<>(DatasourceExecutionVersion.unknown());
+        Future<DatasourceExecutionVersion> read;
+        try {
+            if (DatasourceConfiguration.usesDeEngine(source.type())) {
+                if (execution.engineId() == null) return DatasourceExecutionVersion.unknown();
+                read = versionReaders.submit(() -> readEngineVersion(execution.engineId(), execution.type(), confirmed::set));
+            } else {
+                long id = Long.parseLong(source.id());
+                read = versionReaders.submit(() -> readExecutionVersion(id, source.type(), confirmed::set));
+            }
+        } catch (RejectedExecutionException busy) {
+            return DatasourceExecutionVersion.unknown();
+        }
+        try {
+            return read.get(2, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            var observed = confirmed.get();
+            read.cancel(true);
+            return observed;
+        } catch (InterruptedException interrupted) {
+            read.cancel(true);
+            Thread.currentThread().interrupt();
+            throw AiErrors.error("upstream_failed");
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof RuntimeException cause) throw cause;
+            if (failed.getCause() instanceof Error error) throw error;
+            throw AiErrors.error("upstream_failed");
+        }
+    }
 
     private PhysicalTableCatalog directory(Scope scope) {
         authorize(scope);
@@ -112,6 +208,34 @@ public class AiDatasourceTools {
             collect(node.getChildren(), result);
         }
     }
+    /** Current tree labels for selected resources that still grant READ. */
+    public Map<String, String> readableNames(Set<String> resourceIds) {
+        var identity = access.capture();
+        access.verify(identity, false);
+        var names = new HashMap<String, String>();
+        for (var resource : resources()) {
+            if (!resourceIds.contains(resource.id()) || resource.name() == null || resource.name().isBlank()) continue;
+            try {
+                requireRead(identity, Long.parseLong(resource.id()));
+                names.put(resource.id(), resource.name());
+            } catch (DEException denied) {
+                if (!unavailableName(denied)) throw denied;
+            }
+        }
+        access.verify(identity, false);
+        return names;
+    }
+
+    private boolean unavailableName(DEException denied) {
+        if (denied.getCode() == ResultCode.RESOURCE_NOT_EXIST.code()) return true;
+        for (Throwable cause = denied; cause != null; cause = cause.getCause()) {
+            if (cause instanceof DEException error
+                    && (error.getCategory() == ErrorCategory.FORBIDDEN || error.getCategory() == ErrorCategory.NOT_FOUND))
+                return true;
+        }
+        return false;
+    }
+
     public Datasource resolve(String resourceId) {
         var source = load(resourceId);
         return new Datasource(resourceId, source.getName(), revision(source), source.getType());
@@ -127,7 +251,8 @@ public class AiDatasourceTools {
         authorize(scope);
         var request = new DatasetTableDTO(); request.setDatasourceId(Long.valueOf(scope.resourceId()));
         var result = datasources.getTables(request);
-        if (result == null || result.size() > 256) throw AiErrors.error("output_limit");
+        if (result == null) throw AiErrors.error("upstream_failed");
+        if (result.size() > 256) throw AiErrors.error("tool_result_limit");
         authorize(scope);
         return result;
     }
@@ -152,23 +277,35 @@ public class AiDatasourceTools {
         var fields = datasources.getTableField(new DatasetTableFieldRequest(Long.valueOf(scope.resourceId()), table));
         active.run();
         authorize(scope);
-        if (fields == null || fields.size() > 256) throw AiErrors.error("output_limit");
+        if (fields == null) throw AiErrors.error("upstream_failed");
+        if (fields.size() > 256) throw AiErrors.error("tool_result_limit");
         return fields.stream().map(field -> safe(field.getOriginName() == null ? field.getName() : field.getOriginName(), 256)).toList();
     }
     public TableFields fields(Scope scope, String table) {
         return fields(scope, table, false);
     }
+
+    public TableFields editorFields(Scope scope, String reference) {
+        var catalog = directory(scope);
+        String name = catalog.resolveTable(reference);
+        return name == null ? null : readCachedFields(scope, catalog, name);
+    }
+
+    private TableFields readCachedFields(Scope scope, PhysicalTableCatalog catalog, String table) {
+        var current = scope.turnCatalog.fields.get(table);
+        if (current == null) {
+            current = projectFields(table, catalog.fields(table), true);
+            authorize(scope);
+            scope.turnCatalog.fields.put(table, current);
+        }
+        return current;
+    }
+
     public TableFields fields(Scope scope, String table, boolean nativeType) {
         if (scope.turnCatalog != null && nativeType) {
             var catalog = directory(scope);
             if (!catalog.labels().containsKey(table)) throw AiErrors.error("forbidden");
-            var current = scope.turnCatalog.fields.get(table);
-            if (current == null) {
-                current = projectFields(table, catalog.fields(table), true);
-                authorize(scope);
-                scope.turnCatalog.fields.put(table, current);
-            }
-            return current;
+            return readCachedFields(scope, catalog, table);
         }
         if (table == null || table.length() > 256 || authorizedTables(scope).stream().noneMatch(value -> Objects.equals(table, value.getTableName())))
             throw AiErrors.error("forbidden");
@@ -181,12 +318,13 @@ public class AiDatasourceTools {
 
     public TableFields namedFields(Scope scope, String table, List<String> names) {
         var catalog = directory(scope);
-        if (!catalog.labels().containsKey(table)) throw AiErrors.error("forbidden");
+        table = catalog.resolveTable(table);
+        if (table == null) return null;
         if (names.isEmpty()) return new TableFields(table, List.of());
         scope.turnCatalog.fields.remove(table);
         var fields = catalog.fields(table);
         authorize(scope);
-        if (fields == null) throw AiErrors.error("output_limit");
+        if (fields == null) throw AiErrors.error("upstream_failed");
         var selected = fields.stream()
                 .filter(field -> names.contains(Objects.toString(field.getOriginName(), field.getName())))
                 .toList();
@@ -194,7 +332,8 @@ public class AiDatasourceTools {
     }
 
     private TableFields projectFields(String table, List<TableField> fields, boolean nativeType) {
-        if (fields == null || fields.size() > 256) throw AiErrors.error("output_limit");
+        if (fields == null) throw AiErrors.error("upstream_failed");
+        if (fields.size() > 256) throw AiErrors.error("tool_result_limit");
         return new TableFields(table, fields.stream().map(field -> new Field(
                 safe(field.getOriginName() == null ? field.getName() : field.getOriginName(), 256),
                 safe(nativeType && field.getFieldType() != null && !field.getFieldType().isBlank() ? field.getFieldType() : field.getType(), 128), safe(field.getName(), 512))).toList());
@@ -221,10 +360,10 @@ public class AiDatasourceTools {
                 .findFirst();
         if (selected.isEmpty()) return physical;
         var names = physical.fields().stream().map(Field::name).collect(java.util.stream.Collectors.toSet());
-        var confirmed = semantics.detail(Long.valueOf(scope.resourceId()), selected.get().id()).fields().stream()
-                .filter(value -> value.confirmed() && names.contains(value.fieldName())).toList();
+        var meanings = semantics.detail(Long.valueOf(scope.resourceId()), selected.get().id()).fields().stream()
+                .filter(value -> names.contains(value.fieldName())).toList();
         authorize(scope);
-        return Map.of("structure", physical, "confirmedFieldSemantics", confirmed);
+        return Map.of("structure", physical, "fieldSemantics", meanings);
     }
 
     public AiTool<Scope> getTableFields() {
@@ -237,7 +376,7 @@ public class AiDatasourceTools {
     }
     private String safe(String value, int limit) {
         if (value == null) return "";
-        if (value.length() > limit) throw AiErrors.error("output_limit");
+        if (value.length() > limit) throw AiErrors.error("tool_result_limit");
         return value;
     }
     private DatasourceDTO load(String resourceId) {
@@ -248,6 +387,15 @@ public class AiDatasourceTools {
         access.verify(identity, false);
         // tree 沿原业务路径取得当前工作空间范围；可见不代替对应操作授权。
         if (resources().stream().noneMatch(resource -> resource.id().equals(resourceId))) throw AiErrors.error("forbidden");
+        requireRead(identity, id);
+        access.verify(identity, false);
+        // 操作授权必须显式执行：内部 Java 调用不触发 HTTP DePermit 拦截。
+        var resource = datasources.getSimpleDs(id);
+        if (resource == null || !Objects.equals(resource.getId(), id)) throw AiErrors.error("forbidden");
+        access.verify(identity, false);
+        return resource;
+    }
+    private void requireRead(AiAccess.Identity identity, long id) {
         var request = new BusiPerCheckDTO(id, BusiResourceEnum.DATASOURCE, AuthEnum.READ);
         if (identity.deployment().organizations()) {
             // 许可模式仍要求真实权限提供者；缺失或拒绝不能落入社区默认实现。
@@ -258,12 +406,6 @@ public class AiDatasourceTools {
             // 已验证的社区身份沿用 SQL 业务的模式感知授权入口；不调用仅许可模式可用的端点。
             throw AiErrors.error("forbidden");
         }
-        access.verify(identity, false);
-        // 操作授权必须显式执行：内部 Java 调用不触发 HTTP DePermit 拦截。
-        var resource = datasources.getSimpleDs(id);
-        if (resource == null || !Objects.equals(resource.getId(), id)) throw AiErrors.error("forbidden");
-        access.verify(identity, false);
-        return resource;
     }
     private String revision(DatasourceDTO resource) {
         return AiPromptFingerprint.of(new Prompt(resource.getId() + ":" + resource.getUpdateTime() + ":" + resource.getDsVersion()

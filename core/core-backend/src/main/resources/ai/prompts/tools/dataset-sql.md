@@ -2,15 +2,20 @@
 
 ## read_sql_guide
 
-读取当前节点的执行方言、通用规则和指定主题的写法。方言由当前数据源和查询模式决定。
+读取 SQL 编辑器的通用规则和指定场景的示例。查询当前执行方言的函数与语法时，用 list_dialect_topics 定位专题。
 
 ## read_sql_guide.topic
 
-普通取列用 projection，按月汇总用 monthly，其他聚合用 aggregate，同源关联用 join，筛选参数或系统变量用 parameters。
+按自然年月汇总用 monthly。
+明细取列用 projection，其他聚合用 aggregate，同源关联用 join，筛选参数或系统变量用 parameters。
+
+## unsupported
+
+向作者说明当前执行方言尚未适配 SQL 生成。可以解释已有查询，或协助核对可访问的表和字段。
 
 ## search_registered_tables
 
-按物理名、备注或已确认的业务说明，在当前数据源已登记的表中寻找候选。选中候选后用 get_table_fields 核对字段。
+按物理名、备注或已登记的业务说明，在当前数据源已登记的表中寻找候选。选中候选后用 get_table_fields 核对字段。
 
 ## search_registered_tables.terms
 
@@ -26,11 +31,11 @@
 
 ## get_table_fields
 
-读取指定表的实时字段。业务口径依据已确认的业务名称、说明或明确的取值与含义。物理备注和别名可用来挑选候选字段。
+读取指定表的实时字段。业务口径依据已登记的业务名称、说明或明确的取值与含义。物理备注和别名可用来挑选候选字段。
 
 ## get_table_fields.table
 
-问题、已有 SQL 或搜索结果中出现的确切物理表名。
+优先使用表目录返回的原名，保留大小写。引用已有 SQL 时可用当前 Schema 的限定表名。
 
 ## get_named_table_fields
 
@@ -38,7 +43,7 @@
 
 ## get_named_table_fields.table
 
-当前数据源中的确切物理表名。
+沿用表目录或上次字段读取返回的表名，保留大小写。
 
 ## get_named_table_fields.fields
 
@@ -46,7 +51,7 @@
 
 ## read_relations
 
-读取同一数据源中两张物理表已确认的关联，方向从第一张表指向第二张表。
+读取同一数据源中两张物理表有效的关联，方向从第一张表指向第二张表。
 
 ## read_relations.fromTable
 

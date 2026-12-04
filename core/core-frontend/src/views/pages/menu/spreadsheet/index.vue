@@ -1,4 +1,6 @@
 <script lang="tsx" setup>
+import ResourceMoveDialog from '@/views/common/ResourceMoveDialog.vue'
+import { canOfferMove } from '@/views/common/resourceMove'
 import { presentError } from '@/config/axios/errorPresenter'
 
 import icon_deleteTrash_outlined from '@/assets/svg/icon_delete-trash_outlined.svg'
@@ -35,15 +37,7 @@ import {
   unref
 } from 'vue'
 import ArrowSide from '@/views/common/DeResourceArrow.vue'
-import {
-  ElIcon,
-  ElMessageBox,
-  ElMessage,
-  ElAside,
-  ElScrollbar,
-  ElDialog,
-  ElInput
-} from 'element-plus-secondary'
+import { ElIcon, ElMessageBox, ElMessage, ElAside, ElScrollbar } from 'element-plus-secondary'
 import { HandleMore } from '@/components/handle-more'
 import { Icon } from '@/components/icon-custom'
 import { useMoveLine } from '@/hooks/web/useMoveLine'
@@ -52,7 +46,6 @@ import { useRoute } from 'vue-router_2'
 import type { BusiTreeNode, BusiTreeRequest } from '@/models/tree/TreeNode'
 import {
   deleteResource,
-  move,
   findById,
   updateStatus,
   SpreadsheetPublishStatus
@@ -69,6 +62,7 @@ import { useResourceTreeSearch } from '@/utils/resourceTreeSearch'
 import { interactiveStoreWithOut } from '@/store/modules/interactive'
 import { useCache } from '@/hooks/web/useCache'
 import UniverSheet from '@/views/menu/spreadsheet/components/UniverSheet.vue'
+import SpreadsheetExcelExport from '@/views/menu/spreadsheet/components/SpreadsheetExcelExport.vue'
 import PluginRenderIndicator from '@/views/menu/spreadsheet/components/PluginRenderIndicator.vue'
 import SpreadsheetDetailInfo from '@/views/menu/spreadsheet/components/SpreadsheetDetailInfo.vue'
 import SpreadsheetFolderDialog from '@/views/menu/spreadsheet/components/SpreadsheetFolderDialog.vue'
@@ -99,7 +93,7 @@ const embeddedStore = useEmbedded()
 const { emitter } = useEmitt()
 const localeStore = useLocaleStoreWithOut()
 const rootManage = ref(false)
-const disabledMove = ref(true)
+const moveDialog = ref<InstanceType<typeof ResourceMoveDialog>>()
 type SpreadsheetTreeNode = BusiTreeNode & {
   status?: SpreadsheetPublishStatus
 }
@@ -115,6 +109,7 @@ const currentLang = computed(() => localeStore.getCurrentLocale.lang)
 
 const originResourceTree = shallowRef([])
 const previewWorkbookData = shallowRef<Partial<IWorkbookData>>(createDefaultWorkbookData())
+const publishedSheetData = shallowRef<string>()
 const previewDataKey = ref(0)
 const previewLoading = ref(false)
 const favorited = ref(false)
@@ -316,8 +311,7 @@ const menuList = [
 
 const getMenuList = (data?: SpreadsheetTreeNode) => {
   const filteredMenu = menuList.filter(item => {
-    if (disabledMove.value && item.command === 'move') return false
-    if (data?.orgRoot && item.command === 'move') return false
+    if (item.command === 'move') return canOfferMove(data, !appStore.getXpackValid)
     return true
   })
   const status = data ? getSpreadsheetStatus(data) : SpreadsheetPublishStatus.Unpublished
@@ -394,6 +388,7 @@ useResizeObserver(manageRootRef, () => {
 })
 const loadSpreadsheetPreview = async (id: number, weight?: number) => {
   const currentPreviewRequestVersion = ++previewRequestVersion
+  publishedSheetData.value = undefined
   ++favoriteRequestVersion
   previewLoading.value = true
   favoriteLoading.value = true
@@ -423,6 +418,7 @@ const loadSpreadsheetPreview = async (id: number, weight?: number) => {
       if (selectedNodeInfo.status === SpreadsheetPublishStatus.Unpublished) {
         favoriteLoading.value = false
       } else {
+        publishedSheetData.value = data.sheetData
         void loadFavoriteStatus(data.id, currentPreviewRequestVersion)
       }
       if (spreadsheetRef.value) {
@@ -564,6 +560,7 @@ const resetPreview = async () => {
   favoriteLoading.value = false
   previewLoading.value = false
   previewWorkbookData.value = createDefaultWorkbookData()
+  publishedSheetData.value = undefined
   spreadsheetListTree.value?.setCurrentKey(null)
 }
 
@@ -614,6 +611,10 @@ const toggleFavorite = async () => {
 }
 
 const operation = async (cmd: string, data: SpreadsheetTreeNode, nodeType: 'folder' | 'sheet') => {
+  if (cmd === 'move') {
+    moveDialog.value?.open('spreadsheet', data, originResourceTree.value)
+    return
+  }
   if (cmd === 'cancelPublish') {
     try {
       await ElMessageBox.confirm(t('commons.prompt'), {
@@ -679,8 +680,6 @@ const operation = async (cmd: string, data: SpreadsheetTreeNode, nodeType: 'fold
     }
   } else if (cmd === 'rename') {
     spreadsheetFolderDialogRef.value?.rename(data, nodeType)
-  } else if (cmd === 'move') {
-    openMoveDialog(data)
   }
 }
 
@@ -695,57 +694,6 @@ const handleSpreadsheetTree = (cmd: string, data?: BusiTreeNode) => {
   }
   if (cmd === 'folder') {
     spreadsheetFolderDialogRef.value?.open(data)
-  }
-}
-
-// Dialog state
-const moveDialogVisible = ref(false)
-const moveForm = reactive({
-  pid: 0,
-  id: 0
-})
-const moveTreeData = shallowRef<BusiTreeNode[]>([])
-const moveTreeRef = ref()
-
-const openMoveDialog = (data: BusiTreeNode) => {
-  moveForm.pid = 0
-  moveForm.id = data.id as number
-  // Get folder tree for move target selection
-  moveTreeData.value = getFolderTree(state.spreadsheetTree)
-  moveDialogVisible.value = true
-}
-
-const getFolderTree = (tree: BusiTreeNode[]): BusiTreeNode[] => {
-  return tree
-    .filter(node => !node.leaf)
-    .map(node => ({
-      ...node,
-      children: node.children ? getFolderTree(node.children) : undefined
-    }))
-}
-
-const submitMoveDialog = async () => {
-  try {
-    await move({
-      id: moveForm.id,
-      pid: moveForm.pid || '0'
-    })
-    ElMessage.success(t('system.update_successful'))
-    moveDialogVisible.value = false
-    getSpreadsheetTree()
-  } catch (e) {
-    console.error(e)
-  }
-}
-
-const moveFilterNode = (value: string, data: BusiTreeNode) => {
-  if (!value) return true
-  return data.name?.toLowerCase().includes(value.toLowerCase())
-}
-
-const handleMoveNodeClick = (data: BusiTreeNode) => {
-  if (!data.leaf) {
-    moveForm.pid = data.id as number
   }
 }
 
@@ -765,6 +713,11 @@ const findSpreadsheetNode = (
     }
   }
   return undefined
+}
+
+const afterSpreadsheetMove = async () => {
+  await resetPreview()
+  await getSpreadsheetTree()
 }
 
 const openRouteSpreadsheet = async () => {
@@ -1097,6 +1050,15 @@ onBeforeUnmount(() => {
               </el-popover>
             </div>
             <div class="right-btn">
+              <SpreadsheetExcelExport
+                v-if="publishedSheetData && !isPreviewFocus"
+                source="preview"
+                :resource-id="selectedNodeInfo.id"
+                :name="selectedNodeInfo.name"
+                :sheet="spreadsheetRef"
+                :published-data="publishedSheetData"
+                :disabled="previewLoading"
+              />
               <el-button @click="handleFullscreen">
                 <template #icon>
                   <Icon name="icon_pc_fullscreen"><icon_pc_fullscreen class="svg-icon" /></Icon>
@@ -1135,6 +1097,15 @@ onBeforeUnmount(() => {
         </div>
         <div ref="previewShellRef" class="spreadsheet-preview-area" v-loading="previewLoading">
           <div v-if="isPreviewFocus && !isFullscreenPreview" class="preview-mode-actions">
+            <SpreadsheetExcelExport
+              v-if="publishedSheetData"
+              source="preview"
+              :resource-id="selectedNodeInfo.id"
+              :name="selectedNodeInfo.name"
+              :sheet="spreadsheetRef"
+              :published-data="publishedSheetData"
+              :disabled="previewLoading"
+            />
             <el-button @click="handleFullscreen">
               {{ t('visualization.fullscreen_preview') }}
             </el-button>
@@ -1167,41 +1138,11 @@ onBeforeUnmount(() => {
       :existing-names="[]"
       :apply="createFromExcel"
     />
-
-    <!-- Dialog for move -->
-    <el-dialog
-      v-model="moveDialogVisible"
-      :title="t('visualization.move_to')"
-      width="420px"
-      height="204px"
-    >
-      <el-tree
-        ref="moveTreeRef"
-        :data="moveTreeData"
-        :props="defaultProps"
-        node-key="id"
-        highlight-current
-        :filter-node-method="moveFilterNode"
-        @node-click="handleMoveNodeClick"
-      >
-        <template #default="{ data }">
-          <span class="custom-tree-node">
-            <el-icon style="font-size: 18px">
-              <Icon name="dv-folder"><dvFolder class="svg-icon" /></Icon>
-            </el-icon>
-            <span class="label-tooltip">{{ data.name }}</span>
-          </span>
-        </template>
-      </el-tree>
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button @click="moveDialogVisible = false">{{ t('common.cancel') }}</el-button>
-          <el-button type="primary" @click="submitMoveDialog">
-            {{ t('common.sure') }}
-          </el-button>
-        </span>
-      </template>
-    </el-dialog>
+    <ResourceMoveDialog
+      ref="moveDialog"
+      @moved="afterSpreadsheetMove"
+      @refresh="afterSpreadsheetMove"
+    />
   </div>
 </template>
 

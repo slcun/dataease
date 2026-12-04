@@ -1,7 +1,9 @@
 package io.dataease.ai.engine.conversation;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.dataease.ai.engine.runtime.AiToolProtocol;
 import io.dataease.ai.support.AiErrors;
+import io.dataease.datasource.provider.DatasourceExecutionVersion;
 
 import java.util.List;
 import java.util.Map;
@@ -15,7 +17,13 @@ public interface AiConversationScene {
     default List<ResourceClaim> resourceClaims(Context context) { return List.of(); }
     record ResourceRevision(String id, String revision, boolean isCross) {}
     interface SceneState { }
-    record Context(String resourceId, String resourceName, String revision, String instruction, List<String> selectedTables, boolean isCross, ResourceRevision editorResource, SceneState sceneState) {
+    record Context(String resourceId, String resourceName, String revision, String instruction, List<String> selectedTables,
+                   boolean isCross, ResourceRevision editorResource, SceneState sceneState,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) DatasourceExecutionVersion executionVersion) {
+        public Context(String resourceId, String resourceName, String revision, String instruction, List<String> selectedTables,
+                       boolean isCross, ResourceRevision editorResource, SceneState sceneState) {
+            this(resourceId, resourceName, revision, instruction, selectedTables, isCross, editorResource, sceneState, null);
+        }
         public Context(String resourceId, String resourceName, String revision, String instruction, List<String> selectedTables, boolean isCross, ResourceRevision editorResource) {
             this(resourceId, resourceName, revision, instruction, selectedTables, isCross, editorResource, null);
         }
@@ -39,7 +47,9 @@ public interface AiConversationScene {
     }
     default List<AiToolProtocol.Definition> tools() { return List.of(); }
     default List<AiToolProtocol.Definition> tools(Context context) { return tools(); }
-    default AiToolProtocol.StepLimit toolStepLimit() { return AiToolProtocol.StepLimit.DEFAULT; }
+    default int maxCallsPerReply() { return 1; }
+    /** Classify a multi-call reply before execution. Scenes may reject incompatible tools in the batch. */
+    default boolean usesProposalAlternatives(List<AiToolProtocol.Call> calls) { return false; }
     /** Lower values execute first when a model groups independent reads in the same reply. */
     default int toolBatchOrder(String tool) { return 0; }
     /** A formal editor presents and retains each answer and its author-visible process. */
