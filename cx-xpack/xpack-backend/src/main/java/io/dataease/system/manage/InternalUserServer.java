@@ -42,6 +42,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -350,16 +351,31 @@ public class InternalUserServer {
         // 内部版本只有一个默认组织。
     }
 
+    /** 钉钉 origin 编号，与上游前端 bind.ts 的映射保持一致。 */
+    private static final int ORIGIN_DINGTALK = 5;
+
     @GetMapping("/bindStatus")
     public List<Integer> bindStatus() {
-        return Collections.singletonList(5);
+        // 如实反映当前账号的绑定状态：只有真正绑定了钉钉才返回 [5]。
+        SysUser user = currentUser();
+        return StringUtils.hasText(user.getDingtalkUserid())
+                ? Collections.singletonList(ORIGIN_DINGTALK) : Collections.emptyList();
     }
 
     @PostMapping("/unBind/{origin}")
     public void unBind(@PathVariable Integer origin) {
+        if (!Integer.valueOf(ORIGIN_DINGTALK).equals(origin)) {
+            throw DEException.of(io.dataease.exception.ErrorCategory.VALIDATION, "i18n_error_invalid_parameter");
+        }
         SysUser user = currentUser();
-        user.setDingtalkUserid(null);
-        userRepository.save(user);
+        if (!StringUtils.hasText(user.getDingtalkUserid())) {
+            // 未绑定无需解绑。
+            return;
+        }
+        // 系统没有可靠字段证明该账号具备本地登录能力：自动开户使用随机初始密码，
+        // 而 pwdHash 无法区分随机密码与用户后来设置的密码，默认密码校验通过/不通过都不能作为依据。
+        // 无法确认解绑后仍有登录方式时拒绝自助解绑，不从 pwdHash 猜测，也不给出当前版本走不通的指引。
+        DEException.throwException("无法确认当前账号有其他可用的登录方式，暂不支持自助解绑钉钉账号");
     }
 
     public SysUser newUser(String account, String name) {
