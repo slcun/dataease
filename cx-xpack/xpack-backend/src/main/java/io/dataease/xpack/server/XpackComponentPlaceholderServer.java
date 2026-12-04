@@ -1,9 +1,14 @@
 package io.dataease.xpack.server;
 
+import io.dataease.extensions.datasource.vo.XpackPluginsDatasourceVO;
+import io.dataease.extensions.view.vo.XpackPluginsViewVO;
+import io.dataease.xpack.plugin.InternalPluginRegistry;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 
@@ -15,15 +20,27 @@ import java.util.List;
 @RestController
 @RequestMapping("/xpackComponent")
 public class XpackComponentPlaceholderServer {
+    private final InternalPluginRegistry plugins;
+
+    public XpackComponentPlaceholderServer(InternalPluginRegistry plugins) {
+        this.plugins = plugins;
+    }
 
     @GetMapping("/dsPlugins")
-    public List<Void> dsPlugins() {
-        return List.of();
+    public List<XpackPluginsDatasourceVO> dsPlugins() {
+        return plugins.queryPluginDs();
     }
 
     @GetMapping("/viewPlugins")
-    public List<Void> viewPlugins() {
-        return List.of();
+    public List<XpackPluginsViewVO> viewPlugins() {
+        return plugins.views();
+    }
+
+    @GetMapping("/pluginStaticInfo/{moduleName}")
+    public String pluginStaticInfo(@PathVariable("moduleName") String moduleName) {
+        String script = plugins.script(moduleName);
+        if (script == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return script;
     }
 
     @GetMapping("/dfPlugins")

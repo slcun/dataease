@@ -13,6 +13,16 @@
 
     <dependencies>
         <dependency>
+            <groupId>io.dataease</groupId>
+            <artifactId>extensions-view</artifactId>
+            <version>${dataease.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.dataease</groupId>
+            <artifactId>extensions-datasource</artifactId>
+            <version>${dataease.version}</version>
+        </dependency>
+        <dependency>
             <groupId>org.eclipse.angus</groupId>
             <artifactId>angus-mail</artifactId>
             <version>${angus-mail.version}</version>
