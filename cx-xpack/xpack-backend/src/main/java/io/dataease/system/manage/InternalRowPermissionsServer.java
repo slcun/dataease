@@ -9,6 +9,7 @@ import io.dataease.api.permissions.dataset.dto.Item;
 import io.dataease.api.permissions.dataset.dto.WhiteListUsersRequest;
 import io.dataease.api.permissions.user.vo.UserFormVO;
 import io.dataease.result.PageResult;
+import jakarta.annotation.Resource;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -27,6 +28,9 @@ import java.util.List;
  */
 @Component
 public class InternalRowPermissionsServer implements RowPermissionsApi {
+
+    @Resource
+    private InternalSysVariableService variableService;
 
     @Override
     public PageResult<DataSetRowPermissionsTreeDTO> rowPermissions(Long datasetId, int goPage, int pageSize) {
@@ -76,7 +80,7 @@ public class InternalRowPermissionsServer implements RowPermissionsApi {
         user.setEmail("");
         user.setPhone("");
         user.setOrgName("");
-        user.setVariables(new ArrayList<>());
+        user.setVariables(variableService.variablesForUser(id));
         user.setEnable(false);
         return user;
     }

@@ -82,6 +82,12 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 第三方自动建号策略、日志清理、告警、填报和电子表格相关设置先保留显示和保存，运行时尚未接入。
 CX 只读嵌入目前不授予导出权限。
 
+### 系统变量
+
+「系统设置 → 系统变量」由增强包提供完整后端：系统管理员可创建文本、数值、日期三类自定义变量。文本变量配置可选值，数值与日期变量配置范围（写入可选值的 `begin/end`）。管理员在用户表单中为成员配置变量取值；文本支持单选与多选，数值/日期为单值。
+
+`2.81` 迁移建立 `sys_variable`、`sys_variable_value`、`sys_variable_user_value` 三张表及菜单入口。内置 `sysParams.userId/userName/userEmail/userPhone/orgName` 由 core 硬编码、前端硬编码展示，不入库。增强包实现 `SysVariablesApi` 全部端点，并在 `InternalUserServer` 与 `InternalRowPermissionsServer.getUserById()` 中装配 `UserFormVO.variables`，使数据集自定义 SQL 的 `${变量ID}` 条件与数据集行权限可读取当前用户的变量值。当前仅有默认组织与系统管理员角色，不区分组织管理员。
+
 ### 外观设置
 
 通过 `XpackAppearanceApi` 提供外观配置查询、保存和图片读取。配置包含网站/登录页
@@ -97,7 +103,7 @@ CX 只读嵌入目前不授予导出权限。
 - AOP 接入点：`DatasetPreviewAccessAspect`（数据集预览鉴权）、`RootFolderCreateAccessAspect`（根目录建资源校验）。这两处上游无扩展点，core 文件已还原上游，由切面接管。
 - `/xpackComponent` 插件扩展端点（`xpack/server/XpackComponentPlaceholderServer.java`）：`dsPlugins`/`viewPlugins` 从本地插件注册表读取；`pluginStaticInfo/{moduleName}` 可返回插件包内脚本。数据填报和同步插件仍为空列表，`dfPlugin/{type}` 返回空值；官方应用商店分发和其他插件类型未接入。
 - `/perSetting/hmac/info`（`xpack/server/XpackHmacSettingServer.java`）：返回 `HmacInfoVO{version:2, enabled:false}`，让 `xpackValid=true` 时前端跳过 HMAC 签名初始化，避免「HMAC 初始化失败」。`/perSetting` 其余端点保持 404，用到时再补。
-- 行权限空规则 provider（`system/manage/InternalRowPermissionsServer.java`）：`@Component implements RowPermissionsApi`，不暴露 HTTP 端点；`getUserById` 返回非 null 空壳（避免上游无判空调用 NPE），其余返回空规则，使取数 SQL 保持恒真不过滤。
+- 行权限 provider（`system/manage/InternalRowPermissionsServer.java`）：`@Component implements RowPermissionsApi`，不暴露 HTTP 端点；`getUserById` 返回非 null 对象并装配当前用户的系统变量（避免上游无判空调用 NPE），其余返回空规则，使未配置行权限时取数 SQL 保持恒真不过滤。
 
 **已知取舍**：`xpackValid=true` 会打开上游全部官方企业 UI 入口；未实现或仅有占位实现的入口仍可能返回 404、空数据或沿用社区版行为。逐项差距见下节。
 
@@ -116,6 +122,7 @@ CX 只读嵌入目前不授予导出权限。
 | 外观设置 | 已实现主要网站和登录页配置；嵌入场景显隐等完整官方选项尚未逐项核验 |
 | 插件管理 | 支持图表/数据源 JAR 管理；使用可信 SHA-256 白名单，未接入官方应用商店，数据填报/同步插件类型仍为空实现 |
 | 嵌入式集成 | 支持绑定已发布仪表板的只读嵌入；不含数据大屏、数据源/数据集页面、设计器嵌入及完整 API Key 管理 |
+| 系统变量 | 支持文本/数值/日期变量定义、可选值与用户取值配置，并在数据集自定义 SQL 条件与行权限中生效；不区分组织管理员 |
 
 #### B. 尚未实现或仅有占位实现
 
@@ -123,7 +130,6 @@ CX 只读嵌入目前不授予导出权限。
 | --- | --- |
 | 行/列权限配置与执行 | 行权限只有空规则 `RowPermissionsApi` provider；缺规则管理接口、持久化和取数时的规则执行。列权限未实现 |
 | 统一认证 | CAS、OIDC、LDAP、OAuth2、SAML2 未实现；仅钉钉登录有实际实现。其他平台的占位路由不代表已接通 |
-| 系统变量 | 有查询现存用户变量的接口；变量定义管理及其与行权限、自定义 SQL 的完整链路未实现 |
 | 数据同步 | 同步任务管理、增量同步、容错和任务控制未实现 |
 | Webhook 与监控告警 | Webhook 管理及阈值告警推送联动未实现 |
 | 电子表格、数据填报 | 两个业务模块及填报任务、提交记录未实现 |

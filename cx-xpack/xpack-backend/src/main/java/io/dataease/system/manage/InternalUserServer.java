@@ -75,6 +75,9 @@ public class InternalUserServer {
     @Resource
     private InternalLogManage logManage;
 
+    @Resource
+    private InternalSysVariableService variableService;
+
     @GetMapping("/info")
     public CurUserVO info() {
         SysUser user = currentUser();
@@ -160,6 +163,7 @@ public class InternalUserServer {
         user.setEnable(creator.getEnable() == null || creator.getEnable());
         userRepository.save(user);
         updateRoles(user, creator.getRoleIds());
+        variableService.saveUserVariables(user.getId(), creator.getVariables());
         logManage.record(LogOT.CREATE, "创建用户: " + creator.getAccount());
         return String.valueOf(user.getId());
     }
@@ -179,6 +183,7 @@ public class InternalUserServer {
         user.setUpdateTime(System.currentTimeMillis());
         userRepository.save(user);
         updateRoles(user, editor.getRoleIds());
+        variableService.saveUserVariables(user.getId(), editor.getVariables());
         logManage.record(LogOT.MODIFY, "编辑用户: " + user.getAccount());
     }
 
@@ -419,7 +424,7 @@ public class InternalUserServer {
         vo.setOrgName("默认组织");
         vo.setRoleIds(rolesForUsers(List.of(user.getId())).getOrDefault(user.getId(), List.of())
                 .stream().map(role -> String.valueOf(role.getId())).toList());
-        vo.setVariables(Collections.emptyList());
+        vo.setVariables(variableService.variablesForUser(user.getId()));
         return vo;
     }
 
