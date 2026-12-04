@@ -49,8 +49,42 @@ public class InternalAccessPolicy {
     }
 
     public Set<Long> menuIds(Long uid) {
+        return menuIds("user", uid);
+    }
+
+    public Set<Long> menuIds(String kind, Long subjectId) {
         return Set.copyOf(jdbc.queryForList("select target_id from cx_access_grant "
-                + "where subject_kind = 'user' and subject_id = ? and target_type = 0", Long.class, uid));
+                + "where subject_kind = ? and subject_id = ? and target_type = 0", Long.class, kind, subjectId));
+    }
+
+    public Set<Long> allowedMenus(Long uid, Set<Long> roles, Set<Long> available) {
+        Set<Long> allowed = new HashSet<>(available);
+        Set<Long> personal = menuIds(uid);
+        if (personal.contains(0L)) allowed.retainAll(personal);
+        Set<Long> byRole = new HashSet<>();
+        boolean roleConfigured = false;
+        for (Long role : roles) {
+            if (InternalBuiltInRoles.contains(role)) continue;
+            Set<Long> saved = menuIds("role", role);
+            if (saved.contains(0L)) {
+                roleConfigured = true;
+                byRole.addAll(saved);
+            }
+        }
+        if (roleConfigured) allowed.retainAll(byRole);
+        return allowed;
+    }
+
+    public boolean canDelegateAny(Long uid, Set<Long> roles) {
+        return jdbc.query("select subject_kind,subject_id,rights from cx_access_grant where target_type <> 0",
+                        (rs, row) -> new Grant(rs.getString(1), rs.getString(2), rs.getInt(3))).stream()
+                .anyMatch(grant -> ((grant.rights() & (bit(AuthEnum.AUTH) | bit(AuthEnum.MANAGE))) != 0)
+                        && (("user".equals(grant.subjectKind()) && uid.toString().equals(grant.subjectId()))
+                        || ("role".equals(grant.subjectKind()) && roles.contains(Long.valueOf(grant.subjectId())))));
+    }
+
+    public boolean exists(BusiResourceEnum type, Long id) {
+        return id != null && id > 0 && !resources(type, id).isEmpty();
     }
 
     public boolean isFolder(BusiResourceEnum type, Long id) {

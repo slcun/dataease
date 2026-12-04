@@ -58,16 +58,22 @@ public class InternalPermissionManage {
 
     public boolean checkUser(Long uid, BusiPerCheckDTO dto) {
         if (dto == null || dto.getId() == null || dto.getBusiEnum() == null || dto.getAuthEnum() == null) return false;
+        return (resourceRights(uid, dto.getBusiEnum(), dto.getId()) & InternalAccessPolicy.bit(dto.getAuthEnum())) != 0;
+    }
+
+    public int resourceRights(Long uid, BusiResourceEnum type, Long id) {
         if (!isActiveUser(uid)) {
-            return false;
+            return 0;
         }
         if (uid == 1L) {
-            return true;
+            return InternalAccessPolicy.ALL;
         }
-        Set<Long> roleIds = userRoleRepository.findByUserId(uid).stream()
+        return policy.rights(uid, roleIds(uid), type, id);
+    }
+
+    public Set<Long> roleIds(Long uid) {
+        return userRoleRepository.findByUserId(uid).stream()
                 .map(SysUserRole::getRoleId).collect(Collectors.toSet());
-        int rights = policy.rights(uid, roleIds, dto.getBusiEnum(), dto.getId());
-        return (rights & InternalAccessPolicy.bit(dto.getAuthEnum())) != 0;
     }
 
     public boolean canManageFolder(BusiResourceEnum type, Long id) {

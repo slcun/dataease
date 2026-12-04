@@ -17,9 +17,14 @@ const types = [
   { value: 'DATASOURCE', label: '数据源' }
 ]
 const options = [
-  { value: 2, label: '查看' },
-  { value: 128, label: '管理' }
+  { value: 2, label: '查看', types: ['PANEL', 'SCREEN', 'DATASET', 'DATASOURCE', 'SPREADSHEET'] },
+  { value: 16, label: '资源导出', types: ['PANEL', 'SCREEN', 'DATASET'] },
+  { value: 32, label: '图表导出', types: ['PANEL', 'SCREEN'] },
+  { value: 64, label: '明细导出', types: ['DATASET'] },
+  { value: 128, label: '管理', types: ['PANEL', 'SCREEN', 'DATASET', 'DATASOURCE', 'SPREADSHEET'] },
+  { value: 512, label: '转授权', types: ['PANEL', 'SCREEN', 'DATASET', 'DATASOURCE', 'SPREADSHEET'] }
 ]
+const visibleOptions = computed(() => options.filter(item => item.types.includes(type.value)))
 const perspective = ref('subject')
 const section = ref('resource')
 const type = ref('PANEL')
@@ -54,6 +59,7 @@ const resourceOptions = computed(() => {
 const loadResources = async () => {
   const selectedType = type.value
   resourceId.value = ''
+  rights.value = []
   resources.value = []
   const response = await request.get({ url: endpoint + '/resources/' + selectedType })
   if (type.value === selectedType) resources.value = response.data || []
@@ -68,11 +74,13 @@ const loadSelection = async () => {
   const target = subject.value
   busy.value = false
   if (!target) return
-  if (section.value === 'menu' ? target.kind !== 'user' : !resourceId.value) return
+  if (section.value === 'menu' ? !target.id : !resourceId.value) return
   busy.value = true
   try {
     if (section.value === 'menu') {
-      const response = await request.get({ url: endpoint + '/menus/' + target.id })
+      const url = target.kind === 'role'
+        ? endpoint + '/role-menus/' + target.id : endpoint + '/menus/' + target.id
+      const response = await request.get({ url })
       if (current !== revision) return
       menuOptions.value = response.data.options
       menus.value = response.data.selected
@@ -84,7 +92,7 @@ const loadSelection = async () => {
       const mask = (response.data as Grant[])
         .filter(item => item.subjectKind === target.kind && item.subjectId === target.id)
         .reduce((value, item) => value | item.rights, 0)
-      rights.value = options.filter(item => (mask & item.value) !== 0).map(item => item.value)
+      rights.value = visibleOptions.value.filter(item => (mask & item.value) !== 0).map(item => item.value)
     }
     ready.value = true
   } finally {
@@ -99,14 +107,18 @@ const save = async () => {
   busy.value = true
   try {
     if (section.value === 'menu') {
-      await request.post({ url: endpoint + '/menus/' + target.id, data: menus.value })
+      const url = target.kind === 'role'
+        ? endpoint + '/role-menus/' + target.id : endpoint + '/menus/' + target.id
+      await request.post({ url, data: menus.value })
     } else {
       await request.post({
         url: endpoint + '/resource/' + type.value + '/' + resourceId.value,
         data: {
           subjectKind: target.kind,
           subjectId: target.id,
-          rights: rights.value.reduce((value, item) => value | item, 0)
+          rights: visibleOptions.value
+            .filter(item => rights.value.includes(item.value))
+            .reduce((value, item) => value | item, 0)
         }
       })
     }
@@ -135,14 +147,14 @@ onMounted(async () => {
     </el-radio-group>
     <el-tabs v-model="section">
       <el-tab-pane label="资源权限" name="resource" />
-      <el-tab-pane label="个人菜单权限" name="menu" />
+      <el-tab-pane label="菜单权限" name="menu" />
     </el-tabs>
     <div class="selectors" :class="{ reversed: perspective === 'resource' && section === 'resource' }">
       <label>
         用户或角色
         <el-select v-model="subjectKey" filterable placeholder="选择授权主体" :disabled="busy">
           <el-option
-            v-for="item in subjects.filter(item => section === 'resource' || item.kind === 'user')"
+            v-for="item in subjects"
             :key="key(item)"
             :value="key(item)"
             :label="(item.kind === 'user' ? '用户 · ' : '角色 · ') + item.name"
@@ -167,13 +179,13 @@ onMounted(async () => {
     <div v-if="section === 'resource' && subject && resourceId">
       <p>这里只显示当前主体对此资源的直接授权。文件夹授权由下级资源继承。</p>
       <el-checkbox-group v-model="rights" :disabled="busy">
-        <el-checkbox v-for="item in options" :key="item.value" :value="item.value">
+        <el-checkbox v-for="item in visibleOptions" :key="item.value" :value="item.value">
           {{ item.label }}
         </el-checkbox>
       </el-checkbox-group>
       <el-button type="primary" :disabled="!ready" :loading="busy" @click="save">保存</el-button>
     </div>
-    <div v-else-if="section === 'menu' && subject?.kind === 'user' && subject.id !== '1'">
+    <div v-else-if="section === 'menu' && subject && subject.id !== '1'">
       <el-checkbox-group v-model="menus" :disabled="busy">
         <el-checkbox v-for="item in menuOptions" :key="item.id" :value="item.id">
           {{ item.name }}

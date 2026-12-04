@@ -76,12 +76,14 @@ public class XpackInteractAspect {
                 Long uid = V3UserUtil.getUid();
                 if (uid == null || !internalPermissionManage.isActiveUser(uid)
                         || !(filtered instanceof List<?> routes)) return filtered;
-                var allowed = accessPolicy.menuIds(uid);
-                if (!allowed.contains(0L)) return filtered;
+                var roles = internalPermissionManage.roleIds(uid);
+                var allowed = accessPolicy.allowedMenus(uid, roles, InternalAccessPolicyServer.PERSONAL_MENUS);
+                boolean delegate = V3UserUtil.getLink() == null && !V3UserUtil.getProxy().isProxy()
+                        && !io.dataease.utils.ServletUtils.isEmbeddedRequest() && accessPolicy.canDelegateAny(uid, roles);
                 return routes.stream().filter(route -> !(route instanceof MenuVO menu)
-                        || menu.getId() == null
-                        || !InternalAccessPolicyServer.PERSONAL_MENUS.contains(menu.getId())
-                        || allowed.contains(menu.getId())).toList();
+                        || menu.getId() == null || (menu.getId() == InternalAccessPolicyServer.DELEGATION_MENU
+                        ? delegate : !InternalAccessPolicyServer.PERSONAL_MENUS.contains(menu.getId())
+                            || allowed.contains(menu.getId()))).toList();
             }
             case "perSetting": {
                 if ("saveBasic".equals(method.getName()) && point.getArgs().length == 1) {

@@ -376,6 +376,7 @@ class InternalEnterpriseTest {
     @Test
     void rowPermissionsProviderReturnsEmptyRulesAndNonNullUser() {
         var provider = new InternalRowPermissionsServer();
+        ReflectionTestUtils.setField(provider, "variableService", mock(InternalSysVariableService.class));
         assertNotNull(provider.getUserById(42L));
         assertTrue(provider.getUserById(42L).getRoleIds().isEmpty());
         assertTrue(provider.list(new io.dataease.api.permissions.dataset.dto.DatasetRowPermissionsTreeRequest()).isEmpty());
@@ -387,13 +388,19 @@ class InternalEnterpriseTest {
     void authApiServerProvidesNonDenyingDefaults() {
         var permissions = mock(InternalPermissionManage.class);
         var ai = mock(InternalAiAuthorization.class);
+        when(permissions.isActiveUser(1L)).thenReturn(true);
         var api = new InternalAuthApiServer(permissions, ai,
                 mock(io.dataease.system.dao.auto.mapper.SysUserRoleRepository.class),
                 mock(io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository.class));
-        assertTrue(api.menuIds().contains(io.dataease.constant.AuthResourceEnum.SYS_PARAM.getMenuId()));
-        assertNotNull(api.queryAuth(1L));
-        assertEquals(9, api.queryAuth(1L).getWeight());
-        assertNotNull(api.resource(new io.dataease.model.BusiNodeRequest()));
+        V3UserUtil.setUid(1L);
+        try {
+            assertTrue(api.menuIds().contains(io.dataease.constant.AuthResourceEnum.SYS_PARAM.getMenuId()));
+            assertNotNull(api.queryAuth(1L));
+            assertEquals(9, api.queryAuth(1L).getWeight());
+            assertNotNull(api.resource(new io.dataease.model.BusiNodeRequest()));
+        } finally {
+            V3UserUtil.clear();
+        }
     }
 
     public static class FakeMenu {
