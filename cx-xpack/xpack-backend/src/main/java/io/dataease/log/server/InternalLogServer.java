@@ -1,15 +1,27 @@
 package io.dataease.log.server;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.dataease.api.export.BaseExportApi;
 import io.dataease.api.log.LogApi;
 import io.dataease.api.log.dto.LogGridRequest;
 import io.dataease.api.log.vo.LogGridVO;
 import io.dataease.api.log.vo.LogOpVO;
 import io.dataease.constant.LogOT;
+import io.dataease.exception.DEException;
+import io.dataease.exception.ErrorCategory;
 import io.dataease.log.dao.auto.entity.SysOperationLog;
 import io.dataease.log.dao.auto.mapper.SysOperationLogRepository;
 import io.dataease.result.PageResult;
+import io.dataease.permission.util.V3UserUtil;
+import io.dataease.system.manage.InternalManagementAccess;
+import io.dataease.utils.ServletUtils;
 import jakarta.annotation.Resource;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -17,9 +29,17 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /** 内部操作日志查询接口，复用现有 log 前端页面。 */
@@ -29,6 +49,12 @@ public class InternalLogServer implements LogApi {
 
     @Resource
     private SysOperationLogRepository logRepository;
+    @Resource
+    private InternalManagementAccess access;
+    @Resource
+    private ObjectProvider<BaseExportApi> exportCenter;
+    @Resource
+    private ObjectMapper mapper;
 
     @Override
     @PostMapping("/pager/{goPage}/{pageSize}")
@@ -49,20 +75,66 @@ public class InternalLogServer implements LogApi {
     @Override
     @PostMapping("/export")
     public void export(@RequestBody LogGridRequest request) {
-        // 内部使用优先在线查询，导出暂不生成文件。
+        access.requireAdministrator();
+        if (V3UserUtil.getProxy().isProxy() || ServletUtils.isEmbeddedRequest()) {
+            throw DEException.of(ErrorCategory.FORBIDDEN, "i18n_error_forbidden");
+        }
+        var task = new HashMap<String, Object>();
+        task.put("name", "操作日志");
+        task.put("logGridRequest", mapper.valueToTree(request).toString());
+        task.put("logScope", "null");
+        task.put("locale", LocaleContextHolder.getLocale().toLanguageTag());
+        exportCenter.getObject().addTask("0", "log", task, V3UserUtil.getUid(), 1L);
     }
 
     @Override
     @GetMapping("/options")
     public List<LogOpVO> logOptions() {
-        return java.util.Arrays.stream(LogOT.values())
+        return Arrays.stream(LogOT.values())
                 .map(op -> new LogOpVO(String.valueOf(op.getValue()), op.getName(), null))
                 .collect(Collectors.toList());
     }
 
     @Override
     public void writeExcel(String filePath, LogGridRequest request, List<Long> scope) {
-        // 内部使用暂不提供 Excel 导出。
+        access.requireAdministrator();
+        Sort.Direction direction = Boolean.FALSE.equals(request == null ? null : request.getTimeDesc())
+                ? Sort.Direction.ASC : Sort.Direction.DESC;
+        var sort = Sort.by(direction, "time", "id");
+        try (var workbook = new SXSSFWorkbook(100)) {
+            var sheet = workbook.createSheet("操作日志");
+            writeRow(sheet.createRow(0), "操作人", "操作类型", "操作详情", "IP", "时间（UTC）", "结果", "失败原因");
+            int row = 1;
+            var pageable = PageRequest.of(0, 500, sort);
+            while (true) {
+                var page = logRepository.findAll(pageable);
+                for (SysOperationLog log : page) {
+                    if (scope != null && !scope.contains(log.getUid())) continue;
+                    if (request != null && !matches(log, request)) continue;
+                    if (row >= 1_048_576) throw new IllegalStateException("日志行数超过 Excel 工作表上限");
+                    var item = vo(log);
+                    writeRow(sheet.createRow(row++), item.getName(), item.getOpText(), item.getOpDetail(),
+                            item.getIp(), Instant.ofEpochMilli(item.getTime()).toString(),
+                            item.isSuccess() ? "成功" : "失败", item.getMsg());
+                }
+                if (!page.hasNext()) break;
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IllegalStateException("日志导出已取消");
+                }
+                pageable = pageable.next();
+            }
+            try (var output = Files.newOutputStream(Path.of(filePath))) {
+                workbook.write(output);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("无法写入日志导出文件", e);
+        }
+    }
+
+    private void writeRow(Row row, String... values) {
+        for (int i = 0; i < values.length; i++) {
+            row.createCell(i).setCellValue(Objects.toString(values[i], ""));
+        }
     }
 
     private boolean matches(SysOperationLog log, LogGridRequest request) {
@@ -85,8 +157,10 @@ public class InternalLogServer implements LogApi {
 
     private LogGridVO vo(SysOperationLog log) {
         LogGridVO vo = new LogGridVO();
-        LogOT ot = LogOT.fromValue(log.getOperation());
-        vo.setOpText(ot == null ? String.valueOf(log.getOperation()) : ot.getName());
+        vo.setOpText(Arrays.stream(LogOT.values())
+                .filter(type -> type.getValue().equals(log.getOperation()))
+                .map(LogOT::getName)
+                .findFirst().orElseGet(() -> String.valueOf(log.getOperation())));
         vo.setOpDetail(log.getOpDetail());
         vo.setName(log.getName());
         vo.setIp(log.getIp());

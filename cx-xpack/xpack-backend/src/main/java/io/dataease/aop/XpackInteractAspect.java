@@ -3,6 +3,8 @@ package io.dataease.aop;
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.api.system.vo.SettingItemVO;
 import io.dataease.api.menu.vo.MenuVO;
+import io.dataease.i18n.Translator;
+import io.dataease.model.ExportTaskDTO;
 import io.dataease.permission.util.V3UserUtil;
 import io.dataease.system.manage.InternalAccessPolicy;
 import io.dataease.system.manage.InternalAccessPolicyServer;
@@ -90,6 +92,14 @@ public class XpackInteractAspect {
                     return null;
                 }
                 return point.proceed();
+            }
+            case "exportCenter": {
+                Object result = point.proceed();
+                if ("setOrg".equals(method.getName()) && point.getArgs().length == 1
+                        && point.getArgs()[0] instanceof ExportTaskDTO task) {
+                    task.setOrgName(Translator.get("i18n_default_org"));
+                }
+                return result;
             }
             default:
                 return point.proceed();
