@@ -1,11 +1,14 @@
 package io.dataease.system.manage;
 
+import io.dataease.api.system.vo.SettingItemVO;
 import io.dataease.system.dao.auto.entity.SysSetting;
 import io.dataease.system.dao.auto.mapper.SysSettingRepository;
 import io.dataease.utils.IDUtils;
+import io.dataease.utils.SystemSettingUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -37,5 +40,25 @@ public class InternalSettings {
         }
         setting.setPval(value);
         settings.save(setting);
+    }
+
+    /**
+     * 上游 saveGroup 会过滤掉 X-Pack 设置键，这里补存企业版的基础设置。
+     */
+    @Transactional
+    public void saveBasic(List<SettingItemVO> items) {
+        if (items == null) return;
+        for (SettingItemVO item : items) {
+            if (item == null || !SystemSettingUtils.xpackSetting(item.getPkey())) continue;
+            SysSetting setting = settings.findByPkey(item.getPkey()).orElseGet(SysSetting::new);
+            if (setting.getId() == null) {
+                setting.setId(IDUtils.snowID());
+                setting.setPkey(item.getPkey());
+                setting.setType("text");
+                setting.setSort(item.getSort() == null ? 0 : item.getSort());
+            }
+            setting.setPval(item.getPval());
+            settings.save(setting);
+        }
     }
 }

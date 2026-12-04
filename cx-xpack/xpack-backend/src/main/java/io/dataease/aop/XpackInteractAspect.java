@@ -1,9 +1,11 @@
 package io.dataease.aop;
 
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
+import io.dataease.api.system.vo.SettingItemVO;
 import io.dataease.license.config.XpackInteract;
 import io.dataease.system.manage.InternalManagementAccess;
 import io.dataease.system.manage.InternalPermissionManage;
+import io.dataease.system.manage.InternalSettings;
 import jakarta.annotation.Resource;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
@@ -27,6 +29,9 @@ public class XpackInteractAspect {
 
     @Resource
     private InternalPermissionManage internalPermissionManage;
+
+    @Resource
+    private InternalSettings internalSettings;
 
     @Around("@annotation(io.dataease.license.config.XpackInteract) && execution(public * io.dataease..*(..))")
     public Object around(ProceedingJoinPoint point) throws Throwable {
@@ -59,6 +64,16 @@ public class XpackInteractAspect {
                 }
                 args[0] = menus.stream().filter(menu -> !isRootSysSetting(menu)).toList();
                 return point.proceed(args);
+            }
+            case "perSetting": {
+                Object result = point.proceed();
+                // 上游 saveGroup 会过滤 X-Pack 设置键，这里补存企业版基础设置。
+                if ("saveBasic".equals(method.getName()) && point.getArgs().length > 0
+                        && point.getArgs()[0] instanceof List<?> raw) {
+                    internalSettings.saveBasic(raw.stream().filter(SettingItemVO.class::isInstance)
+                            .map(SettingItemVO.class::cast).toList());
+                }
+                return result;
             }
             default:
                 return point.proceed();

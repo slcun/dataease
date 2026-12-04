@@ -23,6 +23,17 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 
 ## 官方契约实现
 
+### 图片素材库
+
+管理员可从「系统设置 → 图片素材库」上传、分类、重命名和下载图片。素材存入应用数据库，
+支持 PNG、JPEG、GIF 和 SVG，单文件最多 15 MiB，并使用 SDK 的图片内容校验。
+具有资源编辑权限的用户可在仪表板或数据大屏编辑器中选择素材，图片可用于画布、背景和轮播。
+
+浏览已保存的资源时，图片读取沿用该资源的访问权限。资源或模板仍在引用的图片不能删除。
+删除操作将图片移出素材目录并保留文件内容，避免同时保存的资源失去图片。
+模板导出会携带引用的图片，导入沿用核心现有的图片恢复流程。当前库由管理员上传内容，
+无预置图片。嵌入会话的素材读取暂未开放。
+
 ### 血缘分析
 
 「工具箱 → 血缘分析」沿用上游列表、关系图和预览跳转。接口按数据源、数据集、
@@ -46,44 +57,81 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 旧 Token 最多在其剩余有效期内仍可重新初始化。若需要立刻让某应用的所有 Token 失效，
 请重置其密钥。到期、删除应用或修改应用来源都会使原会话失效。
 
+### 图表与数据源插件
+
+插件管理沿用上游 `/plugin` 接口。安装、更新和卸载要求管理员重新输入密码，
+确认票据绑定当前账号、操作、目标和上传包的 SHA-256。上传只接受
+`dataease.internal.plugin-trusted-sha256` 中列出的摘要，多个摘要用逗号分隔。
+
+已安装 JAR 由 `dataease.internal.plugin-directory` 管理，默认目录为
+`/opt/dataease3.0/data/plugin/cx`。安装会尝试立即注册，更新或卸载在重启后生效。
+部署时将该目录放在持久卷中，并限制文件系统写权限。启动时会尝试注册该目录中
+由部署人员预置的 JAR。图表和数据源类型仍由上游 SDK 工厂注册，继承其运行条件。
+
+### 系统参数与基础设置
+
+「系统设置 → 系统参数」沿用上游页面。社区版参数（请求超时时间、数据源检测间隔、导出文件保留时间、分享开关、页面打开方式、资源默认排序、数据集跨源等）仍由 `core` 初始化。增强包补齐企业版参数的种子行，使页面能显示并保存：
+
+- 基础与日志：操作日志、阈值告警记录、数据填报操作日志保留时间，嵌入式数据导出方式，告警数据限制，电子表格查询数量上限。
+- 登录设置：禁用初始密码、密码有效期、默认登录方式、限制登录及失败次数与失败时间。
+- 第三方平台设置：自动创建用户，以及为自动创建的用户指定组织与角色。
+
+种子行由 `2.80` 迁移写入 `core_sys_setting`，仅插入缺失键，不覆盖已有配置。上游 `saveGroup` 会过滤企业版设置键，增强包通过 `perSetting` 扩展点补存这些设置。地图设置、引擎设置、邮件设置仍沿用上游页面。
+
+### 外观设置
+
+通过 `XpackAppearanceApi` 提供外观配置查询、保存和图片读取。配置包含网站/登录页
+标识、背景图、网站名称、标语、页脚、主题色及导航/帮助/AI/文档/关于入口等；
+支持移动端登录图片。配置以 JSON 文件持久化，默认路径为
+`/opt/dataease3.0/cx-xpack/appearance.json`，可通过
+`dataease.internal.appearance-file` 修改。图片校验格式并限制为 5 MiB。
+
+该实现覆盖当前页面使用的主要外观配置项；不代表已覆盖官方外观文档中的每个选项，
+特别是嵌入场景显隐等细节仍需逐项核验。
+
 - `@XpackInteract` 切面（`xpack-backend/.../aop/XpackInteractAspect.java`）：依赖私有制品 `dataease-license-sdk` 中的注解。接管 `deIndexManage`（`/xpackModel` 返回 `true`，令前端 `xpackValid=true`）、`menuApi`（非管理员过滤根级 `/sys-setting`）、`corePermissionManage`（资源权限判定）。其余扩展点保持上游行为。
 - AOP 接入点：`DatasetPreviewAccessAspect`（数据集预览鉴权）、`RootFolderCreateAccessAspect`（根目录建资源校验）。这两处上游无扩展点，core 文件已还原上游，由切面接管。
-- `/xpackComponent` 占位端点（`xpack/server/XpackComponentPlaceholderServer.java`）：`dsPlugins`/`viewPlugins`/`dfPlugins`/`syncPlugins` 返回空数组，`dfPlugin/{type}` 返回 `null`。官方二进制/脚本分发（`contentPlugin`、`pluginStaticInfo`）未实现，历史 `isPlugin` 视图降级到 `nolic`。
+- `/xpackComponent` 插件扩展端点（`xpack/server/XpackComponentPlaceholderServer.java`）：`dsPlugins`/`viewPlugins` 从本地插件注册表读取；`pluginStaticInfo/{moduleName}` 可返回插件包内脚本。数据填报和同步插件仍为空列表，`dfPlugin/{type}` 返回空值；官方应用商店分发和其他插件类型未接入。
 - `/perSetting/hmac/info`（`xpack/server/XpackHmacSettingServer.java`）：返回 `HmacInfoVO{version:2, enabled:false}`，让 `xpackValid=true` 时前端跳过 HMAC 签名初始化，避免「HMAC 初始化失败」。`/perSetting` 其余端点保持 404，用到时再补。
 - 行权限空规则 provider（`system/manage/InternalRowPermissionsServer.java`）：`@Component implements RowPermissionsApi`，不暴露 HTTP 端点；`getUserById` 返回非 null 空壳（避免上游无判空调用 NPE），其余返回空规则，使取数 SQL 保持恒真不过滤。
 
-**已知取舍**：`xpackValid=true` 会打开上游全部官方企业 UI 入口，其中多数后端能力尚未实现，点击会遇到 404 或空数据。按「用到哪个补哪个」逐步补齐，完整清单见下节。
+**已知取舍**：`xpackValid=true` 会打开上游全部官方企业 UI 入口；未实现或仅有占位实现的入口仍可能返回 404、空数据或沿用社区版行为。逐项差距见下节。
 
-### 已知空缺（暂不实现，有意留白）
+### 与官方 X-Pack 文档的功能差距
 
-梳理基准（2026-12-03）：上游 `@XpackInteract` 扩展点 20 个，切面接管 3 个；SDK 企业契约约 90+ 端点，自研实现约 30+；前端 `getXpackValid` 消费 46 个文件。core 前端保持零差异，不做入口隐藏/替换。
+以下按官方公开的 [X-Pack 文档目录](https://docs.fit2cloud.com/dataease/xpack/user_management_user) 与[企业版功能页](https://dataease.cn/enterprise.html)，对照当前工作区源码整理。官方 `/dataease/xpack/` 目录地址本身未提供索引页；子页面可访问。本清单区分已实现、部分实现和未实现，不等同于 `.41` 已部署状态。
 
-#### A. 前端入口可见、点击 404（配置管理端未实现）
+#### A. 已有实现或基础实现
 
-| 空缺 | 上游入口 | 契约 | 404 端点 | 备注 |
-| --- | --- | --- | --- | --- |
-| 数据集行权限配置 | 数据集详情「行权限」tab | `RowPermissionsApi`（7 端点；已有空规则 Bean 仅供取数链路） | `GET /dataset/rowPermissions/pager/...` 等 | `InternalRowPermissionsServer` 故意不加 `@RestController`：无规则存储与消费语义，配置界面只会是摆设 |
-| 数据集列权限配置 | 数据集详情「列权限」tab | `ColumnPermissionsApi`（4 端点） | `GET /dataset/columnPermissions/pager/...` 等 | 无任何实现，同上 |
+| 功能 | 当前实现范围 |
+| --- | --- |
+| 用户、组织、角色与成员管理 | CX 自研管理接口和数据模型；与官方按组织管理角色/权限的全部流程仍需逐项对齐 |
+| 资源授权、操作日志、邮件设置 | 提供当前自研版本使用的接口；不代表所有官方组织级授权语义均已覆盖 |
+| 钉钉登录 | 已实现；飞书、国际飞书和企业微信登录未实现 |
+| 血缘分析 | 提供数据源、数据集、仪表板/数据大屏关系查询，并按当前资源授权过滤节点 |
+| 外观设置 | 已实现主要网站和登录页配置；嵌入场景显隐等完整官方选项尚未逐项核验 |
+| 插件管理 | 支持图表/数据源 JAR 管理；使用可信 SHA-256 白名单，未接入官方应用商店，数据填报/同步插件类型仍为空实现 |
+| 嵌入式集成 | 支持绑定已发布仪表板的只读嵌入；不含数据大屏、数据源/数据集页面、设计器嵌入及完整 API Key 管理 |
 
-实现这两项需要：规则存储表、授权主体树（复用 `subjectTree`）、取数 SQL 拼接消费链，是一个完整子系统；补齐时把 `InternalRowPermissionsServer` 升级为 `@RestController` 并新增 `ColumnPermissionsApi` 实现。在补齐之前，这两个 tab 属「可见但不可用」。
+#### B. 尚未实现或仅有占位实现
 
-#### B. 前端入口可见、后端无实现（未逐项记录 404，与 A 同性质）
+| 功能 | 当前状态 |
+| --- | --- |
+| 行/列权限配置与执行 | 行权限只有空规则 `RowPermissionsApi` provider；缺规则管理接口、持久化和取数时的规则执行。列权限未实现 |
+| 统一认证 | CAS、OIDC、LDAP、OAuth2、SAML2 未实现；仅钉钉登录有实际实现。其他平台的占位路由不代表已接通 |
+| 系统变量 | 有查询现存用户变量的接口；变量定义管理及其与行权限、自定义 SQL 的完整链路未实现 |
+| 数据同步 | 同步任务管理、增量同步、容错和任务控制未实现 |
+| Webhook 与监控告警 | Webhook 管理及阈值告警推送联动未实现 |
+| 电子表格、数据填报 | 两个业务模块及填报任务、提交记录未实现 |
+| 定时报告 | 报告任务调度和分发未实现 |
+| 消息中心 | 未实现。SDK 扩展点中存在消息中心契约；当前官方公开文档目录未见独立的消息中心使用页 |
+| 导出中心 | 企业级导出任务队列未实现；社区版基础导出不计作该能力 |
+| 水印、安全策略 | 水印管理未实现；安全配置目前只有 `/perSetting/hmac/info` 占位和基础 MFA，缺少官方完整策略配置 |
+| REST API / API Key | 企业 API Key 管理和完整 REST API 能力未实现 |
+| 官方插件生态 | 官方应用商店分发及数据填报/同步等插件类型未接入 |
+| 数据源数量无限制 | 尚未验证当前上游核心是否仍存在数量限制，以及 CX 是否已覆盖该限制 |
 
-| 功能 | 上游入口 | 契约 / 扩展点 | 说明 |
-| --- | --- | --- | --- |
-| 统一认证（LDAP/CAS/OIDC/SAML2/OAuth2） | 系统设置「平台对接-认证设置」 | `XpackAuthenticationApi`、`XpackSaml2Api`、`XpackOauth2Api` | 仅钉钉登录有自研实现；企业认证协议均未实现 |
-| 飞书 / 企业微信登录 | 平台对接（lark/larksuite/wecom） | `larkManage` 扩展点 | 钉钉之外的平台对接均未实现 |
-| 外观设置（登录页定制） | 系统设置「外观设置」 | `XpackAppearanceApi`（3 端点） | 登录页品牌定制能力 |
-| 安全设置（HMAC 完整配置、MFA 企业策略） | 系统设置「安全设置」 | `PerSettingApi`（11 端点，仅 hmac/info 占位） | MFA 自研版有基础实现，企业级策略未实现 |
-| 插件管理 | 系统设置「插件管理」 | `PluginApi` | 插件上传/安装/依赖确认 |
-| 数据填报 | 数据菜单「数据填报」 | `DataFillingApi`、`dataFillingTaskExecutor` 扩展点 | 填报表单、任务、提交日志完整子系统 |
-| 定时报告 | 系统菜单「定时报告」 | `xpackTaskExecutor` 扩展点 | 报告任务调度与分发 |
-| 消息中心 | 站内消息入口 | `msgCenterServer` 扩展点 | 站内通知/消息 |
-| 导出中心 | 仪表板/图表导出窗口 | `exportCenter` 扩展点 | 企业级导出任务队列（社区版有简化导出） |
-| 嵌入式集成 | 系统设置「嵌入式」+ 个人中心 API Key | `EmbeddedApi`（11 端点）、`ApiKeyApi`（4 端点） | 嵌入式密钥与集成管理；个人中心 apiKey tab 因此空缺 |
-| 数据同步企业增强 | 数据源同步任务 | `dataSyncTaskExecutor`、`syncDatasourceStatus` 扩展点 | 同步调度企业分支 |
-
-#### C. 取数/树构建链静默降级（无 UI 报错，行为等同上游社区版）
+#### C. 取数/树构建扩展点未接管时的行为
 
 | 扩展点 | 上游使用处数 | 未接管时行为 |
 | --- | --- | --- |
@@ -92,9 +140,9 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 | `chartViewManage` | 4 | 图表企业分支（导出增强等）走社区版路径 |
 | `coreUserManage` / `dataVisualizationServer` | 各 1 | 用户/资源操作的企业分支走社区版路径 |
 
-#### D. 已实现对照
+#### D. 其他扩展点行为
 
-官方 X-Pack 契约中以下部分已由自研实现：`deIndexManage`/`menuApi`/`corePermissionManage` 扩展点、`InteractiveAuthApi`（在用端点）、`LogApi`、`EmailApi`、`OrgApi`（自研组织）、钉钉登录（`DingtalkApi`）、`V3AuthTemplate`（分享校验）、行权限空规则（运行时）、`xpackComponent`/`hmac` 占位。
+官方 X-Pack 契约中以下部分已由自研实现或适配：`deIndexManage`/`menuApi`/`corePermissionManage` 扩展点、`InteractiveAuthApi`（在用端点）、`LogApi`、`EmailApi`、`OrgApi`（自研组织）、钉钉登录（`DingtalkApi`）、`V3AuthTemplate`（分享校验）、行权限空规则（仅运行时）、`xpackComponent` 部分插件端点及 `hmac/info` 占位。占位实现不视为对应完整企业功能已完成。
 
 钉钉登录与资源授权页面因未实现官方加密插件协议，仍通过 Vite alias + `import.meta.glob` 挂在 core 中，源码不在时回退为上游行为。
 
