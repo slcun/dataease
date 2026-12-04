@@ -137,6 +137,14 @@ public class InternalMigrationSupport {
         upsertMenu(id, 15L, name, component, path, sort, icon);
     }
 
+    public void upsertMenu(long id, long parent, String name, String component, String path, int sort, String icon) {
+        upsertMenu(id, parent, name, component, path, sort, icon, false);
+    }
+
+    public void upsertHiddenPage(long id, String name, String component, String path) {
+        upsertMenu(id, 0L, name, component, path, 0, null, true);
+    }
+
     public void recoverSystemMenu(long oldId, long newId, String name, String component, String path,
                                   int sort, String icon) {
         CoreMenu old = entityManager.find(CoreMenu.class, oldId);
@@ -145,13 +153,15 @@ public class InternalMigrationSupport {
         upsertSystemMenu(id, name, component, path, sort, icon);
     }
 
-    public void upsertMenu(long id, long parent, String name, String component, String path, int sort, String icon) {
+    private void upsertMenu(long id, long parent, String name, String component, String path, int sort,
+                            String icon, boolean hiddenPage) {
         CoreMenu menu = entityManager.find(CoreMenu.class, id);
         if (menu != null) {
             if (!Objects.equals(menu.getName(), name) || !Objects.equals(menu.getComponent(), component)) {
                 throw new IllegalStateException("内部菜单 ID 已被占用: " + id);
             }
             menu.setIcon(icon);
+            if (hiddenPage) configureHiddenPage(menu, path);
             return;
         }
         menu = new CoreMenu();
@@ -166,6 +176,15 @@ public class InternalMigrationSupport {
         menu.setAuth(true);
         menu.setHidden(false);
         menu.setInLayout(true);
+        if (hiddenPage) configureHiddenPage(menu, path);
         entityManager.persist(menu);
+    }
+
+    private void configureHiddenPage(CoreMenu menu, String path) {
+        menu.setPid(0L);
+        menu.setPath(path);
+        menu.setHidden(true);
+        menu.setInLayout(false);
+        menu.setAuth(false);
     }
 }

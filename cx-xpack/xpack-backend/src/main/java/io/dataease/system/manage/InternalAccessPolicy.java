@@ -33,9 +33,11 @@ public class InternalAccessPolicy {
             case PANEL, SCREEN -> "select id, pid, name, node_type from data_visualization_info where delete_flag = false and type = ?";
             case DATASET -> "select id, pid, name, node_type from core_dataset_group";
             case DATASOURCE -> "select id, pid, name, type from core_datasource";
+            case SPREADSHEET -> "select id, pid, name, node_type from cx_spreadsheet";
             default -> throw new IllegalArgumentException("Unsupported resource type");
         };
         var args = new ArrayList<>();
+        if (type == BusiResourceEnum.SPREADSHEET && id == null) sql += " where id > 0";
         if (type == BusiResourceEnum.PANEL) args.add("dashboard");
         if (type == BusiResourceEnum.SCREEN) args.add("dataV");
         if (id != null) {
@@ -84,7 +86,7 @@ public class InternalAccessPolicy {
 
     private Set<Long> ancestors(BusiResourceEnum type, Long id) {
         if (!Set.of(BusiResourceEnum.PANEL, BusiResourceEnum.SCREEN,
-                BusiResourceEnum.DATASET, BusiResourceEnum.DATASOURCE).contains(type)) return Set.of();
+                BusiResourceEnum.DATASET, BusiResourceEnum.DATASOURCE, BusiResourceEnum.SPREADSHEET).contains(type)) return Set.of();
         Set<Long> result = new HashSet<>();
         Long target = id;
         while (target != null && target > 0 && !result.contains(target) && result.size() < 100) {

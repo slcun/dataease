@@ -13,6 +13,7 @@ const types = [
   { value: 'PANEL', label: '仪表板' },
   { value: 'SCREEN', label: '数据大屏' },
   { value: 'DATASET', label: '数据集' },
+  { value: 'SPREADSHEET', label: '电子表格' },
   { value: 'DATASOURCE', label: '数据源' }
 ]
 const options = [

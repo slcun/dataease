@@ -16,7 +16,7 @@ import java.util.Set;
 @RestController
 @RequestMapping("/internal/access-policy")
 public class InternalAccessPolicyServer {
-    public static final Set<Long> PERSONAL_MENUS = Set.of(1L, 2L, 3L, 4L, 30L);
+    public static final Set<Long> PERSONAL_MENUS = Set.of(1L, 2L, 3L, 4L, 30L, 100L);
     private static final int CONFIGURABLE_RIGHTS = InternalAccessPolicy.bit(AuthEnum.READ)
             | InternalAccessPolicy.bit(AuthEnum.MANAGE);
     private final InternalManagementAccess access;
@@ -113,7 +113,7 @@ public class InternalAccessPolicyServer {
 
     private BusiResourceEnum resourceType(BusiResourceEnum type) {
         if (!Set.of(BusiResourceEnum.PANEL, BusiResourceEnum.SCREEN, BusiResourceEnum.DATASET,
-                BusiResourceEnum.DATASOURCE).contains(type)) throw invalid();
+                BusiResourceEnum.DATASOURCE, BusiResourceEnum.SPREADSHEET).contains(type)) throw invalid();
         return type;
     }
 
