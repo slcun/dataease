@@ -130,7 +130,7 @@ public class InternalMigrationSupport {
     }
 
     /**
-     * 写入或校验内部系统菜单。ID 已被同名同组件的菜单占用时补齐图标；被其它菜单
+     * 写入或校验内部系统菜单。ID 已被同名同组件的菜单占用时更新图标；被其它菜单
      * 占用则终止迁移，保留原记录。
      */
     public void upsertSystemMenu(long id, String name, String component, String path, int sort, String icon) {
@@ -143,9 +143,7 @@ public class InternalMigrationSupport {
             if (!Objects.equals(menu.getName(), name) || !Objects.equals(menu.getComponent(), component)) {
                 throw new IllegalStateException("内部菜单 ID 已被占用: " + id);
             }
-            if (menu.getIcon() == null || menu.getIcon().isBlank()) {
-                menu.setIcon(icon);
-            }
+            menu.setIcon(icon);
             return;
         }
         menu = new CoreMenu();
