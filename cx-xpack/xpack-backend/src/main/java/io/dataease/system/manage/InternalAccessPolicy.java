@@ -60,13 +60,13 @@ public class InternalAccessPolicy {
     public Set<Long> allowedMenus(Long uid, Set<Long> roles, Set<Long> available) {
         Set<Long> allowed = new HashSet<>(available);
         Set<Long> personal = menuIds(uid);
-        if (personal.contains(0L)) allowed.retainAll(personal);
+        if (!personal.isEmpty()) allowed.retainAll(personal);
         Set<Long> byRole = new HashSet<>();
         boolean roleConfigured = false;
         for (Long role : roles) {
             if (InternalBuiltInRoles.contains(role)) continue;
             Set<Long> saved = menuIds("role", role);
-            if (saved.contains(0L)) {
+            if (!saved.isEmpty()) {
                 roleConfigured = true;
                 byRole.addAll(saved);
             }
@@ -78,7 +78,7 @@ public class InternalAccessPolicy {
     public boolean canDelegateAny(Long uid, Set<Long> roles) {
         return jdbc.query("select subject_kind,subject_id,rights from cx_access_grant where target_type <> 0",
                         (rs, row) -> new Grant(rs.getString(1), rs.getString(2), rs.getInt(3))).stream()
-                .anyMatch(grant -> ((grant.rights() & (bit(AuthEnum.AUTH) | bit(AuthEnum.MANAGE))) != 0)
+                .anyMatch(grant -> ((grant.rights() & bit(AuthEnum.AUTH)) != 0)
                         && (("user".equals(grant.subjectKind()) && uid.toString().equals(grant.subjectId()))
                         || ("role".equals(grant.subjectKind()) && roles.contains(Long.valueOf(grant.subjectId())))));
     }
@@ -103,7 +103,6 @@ public class InternalAccessPolicy {
                 }
             }
         }
-        if ((rights & bit(AuthEnum.MANAGE)) != 0) return ALL;
         return rights == 0 ? 0 : rights | bit(AuthEnum.READ);
     }
 

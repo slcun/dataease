@@ -106,7 +106,7 @@ public class InternalAccessPolicyServer {
     }
 
     @GetMapping("/role-menus/{roleId}")
-    public MenuAssignment roleMenus(@PathVariable Long roleId) {
+    public MenuAssignment roleMenus(@PathVariable("roleId") Long roleId) {
         return menuAssignment("role", roleId);
     }
 
@@ -117,7 +117,7 @@ public class InternalAccessPolicyServer {
                 (rs, n) -> new MenuOption(rs.getString(1), Translator.get("i18n_menu." + rs.getString(2))));
         var visible = options.stream().filter(item -> PERSONAL_MENUS.contains(Long.valueOf(item.id()))).toList();
         var selected = visible.stream().map(MenuOption::id)
-                .filter(menuId -> !saved.contains(0L) || saved.contains(Long.valueOf(menuId))).toList();
+                .filter(menuId -> saved.isEmpty() || saved.contains(Long.valueOf(menuId))).toList();
         return new MenuAssignment(visible, selected, ("user".equals(kind) && id == 1L)
                 || ("role".equals(kind) && InternalBuiltInRoles.contains(id)));
     }
@@ -130,7 +130,7 @@ public class InternalAccessPolicyServer {
 
     @PostMapping("/role-menus/{roleId}")
     @Transactional
-    public void saveRoleMenus(@PathVariable Long roleId, @RequestBody Set<Long> ids) {
+    public void saveRoleMenus(@PathVariable("roleId") Long roleId, @RequestBody Set<Long> ids) {
         saveMenuAssignment("role", roleId, ids);
     }
 
@@ -139,6 +139,7 @@ public class InternalAccessPolicyServer {
         if (ids == null || ids.stream().anyMatch(id -> id == null || !PERSONAL_MENUS.contains(id))
                 || ("user".equals(kind) && subject == 1L)
                 || ("role".equals(kind) && InternalBuiltInRoles.contains(subject))) throw invalid();
+        jdbc.queryForObject("select id from core_menu where id = 9003 for update", Long.class);
         lockSubject(kind, subject);
         jdbc.update("delete from cx_access_grant where target_type = 0 and subject_kind = ? and subject_id = ?", kind, subject);
         int read = InternalAccessPolicy.bit(AuthEnum.READ);
@@ -176,7 +177,8 @@ public class InternalAccessPolicyServer {
                 | InternalAccessPolicy.bit(AuthEnum.EXPORT_VIEW)
                 | InternalAccessPolicy.bit(AuthEnum.EXPORT_DETAIL);
         return switch (type) {
-            case PANEL, SCREEN -> InternalAccessPolicy.ALL;
+            case PANEL, SCREEN -> base | exports;
+            case DATASOURCE -> base | InternalAccessPolicy.bit(AuthEnum.USER);
             case DATASET -> base | exports;
             default -> base;
         };

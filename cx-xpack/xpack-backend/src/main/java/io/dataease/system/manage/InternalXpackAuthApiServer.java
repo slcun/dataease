@@ -7,6 +7,8 @@ import io.dataease.constant.AuthEnum;
 import io.dataease.constant.BusiResourceEnum;
 import io.dataease.permission.util.V3UserUtil;
 import jakarta.annotation.Resource;
+import io.dataease.utils.ServletUtils;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -17,7 +19,7 @@ import java.util.*;
  * AuthApi 适配层：让上游官方权限配置页面（UserConfig/ResourceConfig）在 CX 下运行。
  * 把官方的 weight/ext/origin 契约映射到 cx-xpack 现有的 cx_access_grant 权限模型。
  *
- * <p>已知限制：CX 没有独立的 ext（独立授权）与 oid（组织）维度，ext 恒 0、oid 恒为默认组织 1；
+ * <p>已知限制：ext 映射到分项导出权限位，oid 固定为默认组织 1；
  * 内置用户/角色通过 originFlag.root 标记为隐式完整授权并在保存侧拒绝修改。</p>
  */
 @RestController
@@ -31,7 +33,7 @@ public class InternalXpackAuthApiServer implements AuthApi {
     @Resource
     private InternalManagementAccess access;
     @Resource
-    private InternalPermissionManage permissions;
+    private InternalAccessPolicyServer policyServer;
     @Resource
     private JdbcTemplate jdbc;
 
@@ -155,7 +157,7 @@ public class InternalXpackAuthApiServer implements AuthApi {
             String kind = request.getType() != null && request.getType() == 1 ? "role" : "user";
             String subjectId = String.valueOf(request.getId());
             if (type == BusiResourceEnum.MENU) {
-                for (Long menuId : policy.menuIds(kind, request.getId())) {
+                for (Long menuId : selectedMenus(kind, request.getId())) {
                     items.add(permissionItem(menuId, InternalAccessPolicy.bit(AuthEnum.READ)));
                 }
             } else {
@@ -210,6 +212,7 @@ public class InternalXpackAuthApiServer implements AuthApi {
     // ---------------- 保存 ----------------
 
     @Override
+    @Transactional
     public void saveSubjectPermission(SubjectPermissionEditor editor) {
         requireAccess();
         if (editor == null || editor.getId() == null) return;
@@ -217,16 +220,29 @@ public class InternalXpackAuthApiServer implements AuthApi {
         long subjectId = editor.getId();
         if (isBuiltin(kind, subjectId)) return;
         String flag = editor.getFlag();
+        lockGrantWrites();
+        if ("menu".equalsIgnoreCase(flag)) {
+            Set<Long> selected = selectedMenus(kind, subjectId);
+            for (PermissionItem item : nullable(editor.getPermissions())) {
+                if (item.getWeight() == 0) selected.remove(item.getId());
+                else selected.add(item.getId());
+            }
+            if ("role".equals(kind)) policyServer.saveRoleMenus(subjectId, selected);
+            else policyServer.saveMenus(subjectId, selected);
+            return;
+        }
         for (PermissionItem item : nullable(editor.getPermissions())) {
-            int rights = weightToRights(item.getWeight(), item.getExt());
+            int rights = weightToRights(resourceType(flag), item.getWeight(), item.getExt());
             saveGrant(kind, subjectId, flag, item.getId(), rights);
         }
     }
 
     @Override
+    @Transactional
     public void saveResourcePermission(ResourcePermissionEditor editor) {
         requireAccess();
         if (editor == null) return;
+        lockGrantWrites();
         String kind = editor.getType() != null && editor.getType() == 1 ? "role" : "user";
         String flag = editor.getFlag();
         // 资源维度：permissions 描述各主体的权限，resourceList 描述资源
@@ -235,7 +251,7 @@ public class InternalXpackAuthApiServer implements AuthApi {
             if (r.getId() != null) resourceIds.add(r.getId());
         }
         for (BasePermissionItem item : nullable(editor.getPermissions())) {
-            int rights = weightToRights(item.getWeight(), item.getExt());
+            int rights = weightToRights(resourceType(flag), item.getWeight(), item.getExt());
             // 主体 ID 在 resource 维度由 item.id 表示；资源由 resourceList 指定
             for (Long resourceId : resourceIds) saveGrant(kind, item.getId(), flag, resourceId, rights);
         }
@@ -244,23 +260,26 @@ public class InternalXpackAuthApiServer implements AuthApi {
     private void saveGrant(String kind, long subjectId, String flag, Long resourceId, int rights) {
         if (resourceId == null || resourceId <= 0) return;
         if (isBuiltin(kind, subjectId)) return;
-        BusiResourceEnum type = "menu".equalsIgnoreCase(flag) ? BusiResourceEnum.MENU : resourceType(flag);
+        BusiResourceEnum type = resourceType(flag);
         if (type == null) return;
-        jdbc.update("delete from cx_access_grant where subject_kind = ? and subject_id = ? and target_type = ? and target_id = ?",
-                kind, subjectId, type.getFlag(), resourceId);
-        if (rights != 0) {
-            jdbc.update("insert into cx_access_grant(id,subject_kind,subject_id,target_type,target_id,rights) values (?,?,?,?,?,?)",
-                    io.dataease.utils.IDUtils.snowID(), kind, subjectId, type.getFlag(), resourceId, rights);
-        }
+        policyServer.save(type, resourceId, new InternalAccessPolicy.Grant(kind, Long.toString(subjectId), rights));
     }
 
-    // ---------------- 辅助 ----------------
-
     private void requireAccess() {
-        Long uid = V3UserUtil.getUid();
-        if (uid == null || !permissions.isActiveUser(uid)) throw InternalManagementAccess.forbidden();
-        if (access.canManageSystem()) return;
-        if (!policy.canDelegateAny(uid, permissions.roleIds(uid))) throw InternalManagementAccess.forbidden();
+        if (V3UserUtil.getLink() != null || V3UserUtil.getProxy().isProxy()
+                || ServletUtils.isEmbeddedRequest()) throw InternalManagementAccess.forbidden();
+        access.requireAdministrator();
+    }
+
+    private void lockGrantWrites() {
+        jdbc.queryForObject("select id from core_menu where id = 9003 for update", Long.class);
+    }
+
+    private Set<Long> selectedMenus(String kind, long subjectId) {
+        Set<Long> saved = policy.menuIds(kind, subjectId);
+        Set<Long> selected = new HashSet<>(InternalAccessPolicyServer.PERSONAL_MENUS);
+        if (!saved.isEmpty()) selected.retainAll(saved);
+        return selected;
     }
 
     private PermissionVO emptyPermission() {
@@ -275,7 +294,9 @@ public class InternalXpackAuthApiServer implements AuthApi {
         item.setId(id);
         item.setOid(DEFAULT_OID);
         item.setWeight(rightsToWeight(rights));
-        item.setExt(0);
+        item.setExt(has(rights, AuthEnum.EXPORT)
+                + 10 * has(rights, AuthEnum.EXPORT_VIEW)
+                + 100 * has(rights, AuthEnum.EXPORT_DETAIL));
         return item;
     }
 
@@ -285,21 +306,33 @@ public class InternalXpackAuthApiServer implements AuthApi {
     }
 
     private int rightsToWeight(int rights) {
-        if ((rights & InternalAccessPolicy.bit(AuthEnum.MANAGE)) != 0) return AuthEnum.MANAGE.getWeight();
-        if ((rights & InternalAccessPolicy.bit(AuthEnum.AUTH)) != 0) return AuthEnum.AUTH.getWeight();
-        if ((rights & InternalAccessPolicy.bit(AuthEnum.EXPORT_DETAIL)) != 0) return AuthEnum.EXPORT_DETAIL.getWeight();
-        if ((rights & InternalAccessPolicy.bit(AuthEnum.EXPORT_VIEW)) != 0) return AuthEnum.EXPORT_VIEW.getWeight();
-        if ((rights & InternalAccessPolicy.bit(AuthEnum.EXPORT)) != 0) return AuthEnum.EXPORT.getWeight();
-        if ((rights & InternalAccessPolicy.bit(AuthEnum.USER)) != 0) return AuthEnum.USER.getWeight();
-        if ((rights & InternalAccessPolicy.bit(AuthEnum.READ)) != 0) return AuthEnum.READ.getWeight();
-        return 0;
+        if (has(rights, AuthEnum.AUTH) != 0) return AuthEnum.AUTH.getWeight();
+        if (has(rights, AuthEnum.MANAGE) != 0) return AuthEnum.MANAGE.getWeight();
+        if (has(rights, AuthEnum.EXPORT) + has(rights, AuthEnum.EXPORT_VIEW)
+                + has(rights, AuthEnum.EXPORT_DETAIL) != 0) return AuthEnum.EXPORT.getWeight();
+        if (has(rights, AuthEnum.USER) != 0) return AuthEnum.USER.getWeight();
+        return rights == 0 ? 0 : AuthEnum.READ.getWeight();
     }
 
-    private int weightToRights(int weight, int ext) {
-        for (AuthEnum right : AuthEnum.values()) {
-            if (right.getWeight() == weight) return InternalAccessPolicy.bit(right);
+    private static int has(int rights, AuthEnum permission) {
+        return (rights & InternalAccessPolicy.bit(permission)) == 0 ? 0 : 1;
+    }
+
+    private int weightToRights(BusiResourceEnum type, int weight, int ext) {
+        if (weight == 0 || type == null) return 0;
+        int rights = InternalAccessPolicy.bit(AuthEnum.READ);
+        if (weight >= AuthEnum.MANAGE.getWeight()) rights |= InternalAccessPolicy.bit(AuthEnum.MANAGE);
+        if (weight == AuthEnum.AUTH.getWeight()) rights |= InternalAccessPolicy.bit(AuthEnum.AUTH);
+        if (type == BusiResourceEnum.DATASOURCE && weight >= AuthEnum.USER.getWeight()) {
+            rights |= InternalAccessPolicy.bit(AuthEnum.USER);
         }
-        return 0;
+        if (type == BusiResourceEnum.PANEL || type == BusiResourceEnum.SCREEN) {
+            if (ext / 10 % 10 == 1) rights |= InternalAccessPolicy.bit(AuthEnum.EXPORT_VIEW);
+            if (ext / 100 % 10 == 1) rights |= InternalAccessPolicy.bit(AuthEnum.EXPORT_DETAIL);
+        }
+        if ((type == BusiResourceEnum.PANEL || type == BusiResourceEnum.SCREEN || type == BusiResourceEnum.DATASET)
+                && ext % 10 == 1) rights |= InternalAccessPolicy.bit(AuthEnum.EXPORT);
+        return rights;
     }
 
     private PermissionOriginFlag originFlag(String kind, String id) {
