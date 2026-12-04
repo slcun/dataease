@@ -363,11 +363,15 @@ public class InternalUserServer {
     }
 
     public SysUser newUser(String account, String name) {
+        return newUser(account, name, defaultPassword());
+    }
+
+    public SysUser newUser(String account, String name, String initialPassword) {
         SysUser user = new SysUser();
         user.setId(IDUtils.snowID());
         user.setAccount(account);
         user.setName(name == null ? account : name);
-        user.setPwdHash(InternalPasswordUtils.hash(defaultPassword()));
+        user.setPwdHash(InternalPasswordUtils.hash(initialPassword));
         user.setEnable(true);
         user.setOid(1L);
         user.setLanguage("zh-CN");

@@ -50,7 +50,7 @@ public class InternalBasicSettingInit implements EnterpriseSqlBlock {
         defaults.put(XpackSettingConstants.LOGIN_LIMIT, "false");
         defaults.put(XpackSettingConstants.LOGIN_LIMIT_RATE, "5");
         defaults.put(XpackSettingConstants.LOGIN_LIMIT_TIME, "5");
-        // CX 钉钉登录使用自身的账号绑定与角色分配逻辑，尚未读取这三项平台策略。
+        // CX 钉钉首次开户读取这三项设置。默认关闭自动开户，已有绑定账号继续登录。
         defaults.put(XpackSettingConstants.AUTO_CREATE_USER, "false");
         defaults.put(XpackSettingConstants.PLATFORM_OID, "");
         defaults.put(XpackSettingConstants.PLATFORM_RID, "");

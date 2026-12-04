@@ -50,6 +50,16 @@ public class InternalRoleServer {
     @Resource
     private InternalLogManage logManage;
 
+    @Resource
+    private InternalPlatformProvisioning platformProvisioning;
+
+    @GetMapping("/queryWithOid/{oid}")
+    public List<RoleVO> queryWithOid(@PathVariable("oid") Long oid) {
+        managementAccess.requireAdministrator();
+        if (oid == null || oid != InternalPlatformProvisioning.DEFAULT_ORG) return List.of();
+        return query().stream().filter(role -> platformProvisioning.isEligibleRole(role.getId())).toList();
+    }
+
     @GetMapping("/query")
     public List<RoleVO> query() {
         return roleRepository.findAllByDeleteFlagFalse().stream().map(role -> {

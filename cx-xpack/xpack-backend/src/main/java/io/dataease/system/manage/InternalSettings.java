@@ -22,9 +22,11 @@ import java.util.Optional;
 public class InternalSettings {
 
     private final SysSettingRepository settings;
+    private final InternalPlatformProvisioning platformProvisioning;
 
-    public InternalSettings(SysSettingRepository settings) {
+    public InternalSettings(SysSettingRepository settings, InternalPlatformProvisioning platformProvisioning) {
         this.settings = settings;
+        this.platformProvisioning = platformProvisioning;
     }
 
     public Optional<String> find(String key) {
@@ -60,6 +62,7 @@ public class InternalSettings {
                 throw invalidBasicSettings();
             }
         }
+        platformProvisioning.validateChanges(items);
         for (SettingItemVO item : items) {
             if (!SystemSettingUtils.xpackSetting(item.getPkey())) continue;
             SysSetting setting = settings.findByPkey(item.getPkey()).orElseGet(SysSetting::new);
