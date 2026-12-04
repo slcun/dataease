@@ -19,6 +19,7 @@ import io.dataease.constant.LogOT;
 import io.dataease.exception.DEException;
 import io.dataease.i18n.LanguageUtils;
 import io.dataease.log.manage.InternalLogManage;
+import io.dataease.login.InternalMfaService;
 import io.dataease.login.InternalPasswordUtils;
 import io.dataease.permission.util.V3UserUtil;
 import io.dataease.result.PageResult;
@@ -79,6 +80,9 @@ public class InternalUserServer {
     @Resource
     private InternalSysVariableService variableService;
 
+    @Resource
+    private InternalMfaService mfa;
+
     @GetMapping("/info")
     public CurUserVO info() {
         SysUser user = currentUser();
@@ -96,6 +100,7 @@ public class InternalUserServer {
         UserFormVO vo = form(user);
         vo.setIp(IPUtils.get());
         vo.setModel("internal");
+        vo.setMfaEnable(mfa.isBound(user.getId()));
         return vo;
     }
 

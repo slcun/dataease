@@ -47,7 +47,17 @@ public class InternalMfaServer {
 
     @PostMapping("/user/mfaUnbind")
     public void unbind(@RequestBody MfaLoginDTO request) {
-        mfa.unbind(current().getId(), request.getCode());
+        unbindCode(request.getCode());
+    }
+
+    @PostMapping("/user/mfaUnbind/{code}")
+    public String unbindByPath(@PathVariable("code") String code) {
+        unbindCode(code);
+        return "0";
+    }
+
+    private void unbindCode(String code) {
+        mfa.unbind(current().getId(), code);
     }
 
     @PostMapping("/user/mfaRest/{id}")

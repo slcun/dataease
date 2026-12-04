@@ -44,6 +44,13 @@ mvn -f cx-xpack/pom.xml -pl xpack-backend -am package -DskipTests
 继续导出或转授权，应分别分配相应权限。转授权入口只列出操作者有授权权限的资源，保存时校验可授出的
 权限和目标主体。系统设置的批量权限更改在同一事务中保存。数据集行列权限和数据填报权限未接入。
 
+### 个人中心
+
+个人中心及其用户表单直接复用上游源码。MFA 状态以当前账号绑定为准。兼容上游的
+`POST /user/mfaUnbind/{code}`，同时保留请求体入口。两个入口使用同一套校验。
+部署侧应对上述路径中的验证码做访问日志脱敏。上游页面的独立 MFA 开关不改变 CX
+按绑定状态执行 MFA 的规则，用户通过绑定和解绑控制个人 MFA。
+
 ### 水印管理
 
 管理员在「系统设置 → 水印管理」配置和预览水印。支持账号、昵称、IP、时间和占位符组合，
@@ -202,7 +209,7 @@ API Key 具有账户完全权限：accessKey 为 16 字节、accessSecret 为 32
 钉钉登录与资源授权页面因未实现官方加密插件协议，仍通过 Vite alias + `import.meta.glob` 挂在 core 中，源码不在时回退为上游行为。
 
 - `xpack-backend/` 承载增强包后端，由本目录的 Maven 聚合 POM 构建。
-- `xpack-frontend/src/` 承载增强包前端：`ResourceAuthorization.vue`（资源授权页）、`login/`（钉钉登录按钮、扫码组件、OAuth 工具）、`user-center/`（个人中心与 MFA）。主前端通过 Vite alias `@cx-xpack` 用 `import.meta.glob` 按源码是否存在生成异步模块。
+- `xpack-frontend/src/` 承载增强包前端：`ResourceAuthorization.vue`（资源授权页）、`login/`（钉钉登录按钮、扫码组件、OAuth 工具）。主前端通过 Vite alias `@cx-xpack` 用 `import.meta.glob` 按源码是否存在生成异步模块。
 
 ## 核心接入点
 
@@ -233,7 +240,6 @@ API Key 具有账户完全权限：accessKey 为 16 字节、accessSecret 为 32
 | `views/component/login/Handler.vue` | glob 挂载 `@cx-xpack/login/DingtalkEntry.vue`；回调用 `dingtalkOAuth` 校验一次性 state | 无钉钉按钮，走上游回调 |
 | `views/component/login/DingtalkQr.vue` | 非绑定场景 glob 挂载 `DingtalkOAuthQr.vue` | 走上游二维码 |
 | `views/pages/menu/system/resource-auth/index.vue` | glob 挂载 `@cx-xpack/ResourceAuthorization.vue` | 页面不渲染 |
-| `views/pages/menu/user-center/index.vue` | glob 挂载 `@cx-xpack/user-center/UserCenter.vue` | 上游个人中心页（无 apiKey tab 等自研差异） |
 | `router/index.ts` | `/user-center` 路由（上游 `UcenterHandler` 硬编码跳转此路径） | 路由存在但页面为上游默认 |
 
 登录探测统一走上游 `/xpackModel`（`xpackValid`），自研入口与官方入口共用该开关；独立探测链路已移除。
