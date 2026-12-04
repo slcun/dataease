@@ -7,21 +7,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.dataease.api.visualization.request.VisualizationWatermarkRequest;
 import io.dataease.exception.DEException;
 import io.dataease.exception.ErrorCategory;
-import io.dataease.i18n.DynamicI18nUtils;
 import io.dataease.permission.util.V3UserUtil;
 import io.dataease.system.manage.InternalManagementAccess;
 import io.dataease.utils.ServletUtils;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Before;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
 import java.util.Set;
 
 @Aspect
 @Component
-public class InternalWatermarkAccessAspect implements ApplicationRunner {
+public class InternalWatermarkAccessAspect {
     private static final Set<String> TYPES = Set.of("custom", "userName", "nickName", "ip", "time");
     private final InternalManagementAccess access;
     private final ObjectMapper mapper;
@@ -29,11 +26,6 @@ public class InternalWatermarkAccessAspect implements ApplicationRunner {
     public InternalWatermarkAccessAspect(InternalManagementAccess access, ObjectMapper mapper) {
         this.access = access;
         this.mapper = mapper;
-    }
-
-    @Override
-    public void run(ApplicationArguments args) {
-        DynamicI18nUtils.addOrUpdate("classpath:i18n/cx_watermark");
     }
 
     @Before(value = "execution(* io.dataease.visualization.server.VisualizationWatermarkService.saveWatermarkInfo(..))"

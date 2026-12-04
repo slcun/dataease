@@ -6,9 +6,9 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
 @Component
-public class InternalMaterialMessages implements ApplicationRunner {
+public class InternalXpackMessages implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
-        DynamicI18nUtils.addOrUpdate("classpath:i18n/cx_material");
+        DynamicI18nUtils.addOrUpdate("classpath:i18n/cx_messages");
     }
 }

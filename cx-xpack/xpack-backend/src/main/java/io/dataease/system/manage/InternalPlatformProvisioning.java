@@ -4,12 +4,9 @@ import io.dataease.api.system.vo.SettingItemVO;
 import io.dataease.constant.XpackSettingConstants;
 import io.dataease.exception.DEException;
 import io.dataease.exception.ErrorCategory;
-import io.dataease.i18n.DynamicI18nUtils;
 import io.dataease.system.dao.auto.mapper.InternalPermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysSettingRepository;
 import org.springframework.stereotype.Component;
-import org.springframework.boot.ApplicationRunner;
-import org.springframework.boot.ApplicationArguments;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -18,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 
 @Component
-public class InternalPlatformProvisioning implements ApplicationRunner {
+public class InternalPlatformProvisioning {
     public static final long DEFAULT_ORG = 1L;
     private static final Set<String> KEYS = Set.of(XpackSettingConstants.AUTO_CREATE_USER,
             XpackSettingConstants.PLATFORM_OID, XpackSettingConstants.PLATFORM_RID);
@@ -29,11 +26,6 @@ public class InternalPlatformProvisioning implements ApplicationRunner {
     public InternalPlatformProvisioning(SysSettingRepository settings, InternalPermissionRepository roles) {
         this.settings = settings;
         this.roles = roles;
-    }
-
-    @Override
-    public void run(ApplicationArguments args) {
-        DynamicI18nUtils.addOrUpdate("classpath:i18n/cx_platform");
     }
 
     public boolean isEligibleRole(Long roleId) {
