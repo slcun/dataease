@@ -32,7 +32,8 @@ public class InternalBasicSettingInit implements EnterpriseSqlBlock {
     @Transactional
     public void execute() {
         Map<String, String> defaults = new LinkedHashMap<>();
-        // 基础与日志
+        // 日志清理、阈值告警、填报和电子表格尚未接入对应的运行逻辑，先保留配置。
+        // 嵌入导出模式会被上游读取，但 CX 只读嵌入会话目前不授予导出权限。
         defaults.put(XpackSettingConstants.LOG_LIVE_TIME, "30");
         defaults.put(XpackSettingConstants.THRESHOLD_LOG_LIVE_TIME, "30");
         defaults.put(XpackSettingConstants.DATA_FILLING_LOG_LIVE_TIME, "30");
@@ -40,7 +41,8 @@ public class InternalBasicSettingInit implements EnterpriseSqlBlock {
         defaults.put(XpackSettingConstants.THRESHOLD_LIMIT, "5");
         defaults.put(XpackSettingConstants.SPREADSHEET_QUERY_LIMIT,
                 Long.toString(XpackSettingConstants.DEFAULT_SPREADSHEET_QUERY_LIMIT));
-        // 登录设置
+        // 登录页默认方式仍由上游 defaultLogin() 返回固定值；CX 本地登录尚未读取
+        // 初始密码、密码有效期、密码策略和失败次数限制。这里仅提供配置存储。
         defaults.put(XpackSettingConstants.DIP, "false");
         defaults.put(XpackSettingConstants.PVP, "0");
         defaults.put("basic.pwdStrategy", "false");
@@ -48,7 +50,7 @@ public class InternalBasicSettingInit implements EnterpriseSqlBlock {
         defaults.put(XpackSettingConstants.LOGIN_LIMIT, "false");
         defaults.put(XpackSettingConstants.LOGIN_LIMIT_RATE, "5");
         defaults.put(XpackSettingConstants.LOGIN_LIMIT_TIME, "5");
-        // 第三方平台设置
+        // CX 钉钉登录使用自身的账号绑定与角色分配逻辑，尚未读取这三项平台策略。
         defaults.put(XpackSettingConstants.AUTO_CREATE_USER, "false");
         defaults.put(XpackSettingConstants.PLATFORM_OID, "");
         defaults.put(XpackSettingConstants.PLATFORM_RID, "");

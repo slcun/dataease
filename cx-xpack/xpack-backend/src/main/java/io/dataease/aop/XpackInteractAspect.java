@@ -66,14 +66,14 @@ public class XpackInteractAspect {
                 return point.proceed(args);
             }
             case "perSetting": {
-                Object result = point.proceed();
-                // 上游 saveGroup 会过滤 X-Pack 设置键，这里补存企业版基础设置。
-                if ("saveBasic".equals(method.getName()) && point.getArgs().length > 0
-                        && point.getArgs()[0] instanceof List<?> raw) {
-                    internalSettings.saveBasic(raw.stream().filter(SettingItemVO.class::isInstance)
-                            .map(SettingItemVO.class::cast).toList());
+                if ("saveBasic".equals(method.getName()) && point.getArgs().length == 1) {
+                    managementAccess.requireAdministrator();
+                    @SuppressWarnings("unchecked")
+                    List<SettingItemVO> items = (List<SettingItemVO>) point.getArgs()[0];
+                    internalSettings.saveBasic(items, () -> point.proceed());
+                    return null;
                 }
-                return result;
+                return point.proceed();
             }
             default:
                 return point.proceed();
