@@ -22,8 +22,8 @@ public class InternalMaterialInit implements EnterpriseSqlBlock {
 
     @Override
     public Version getVersion() {
-        // 已升级基础设置 2.80 的实例同样需要执行素材库迁移。
-        return new Version("2.81");
+        // 2.81 曾与系统变量重复。重新检查已存在的表和菜单，补齐被跳过的迁移。
+        return new Version("2.84");
     }
 
     @Override
@@ -35,7 +35,7 @@ public class InternalMaterialInit implements EnterpriseSqlBlock {
         if (jdbc.queryForList("select id from cx_material_category where id = 0").isEmpty()) {
             jdbc.update("insert into cx_material_category (id, name) values (0, ?)", "Uncategorized");
         }
-        schema.upsertSystemMenu(9010L, "material", "menu/system/material", "material", 9, "img");
+        schema.recoverSystemMenu(9010L, 9013L, "material", "menu/system/material", "material", 9, "img");
     }
 
     @Table(name = "cx_material_category")

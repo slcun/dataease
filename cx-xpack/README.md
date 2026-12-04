@@ -86,6 +86,10 @@ CX 只读嵌入目前不授予导出权限。
 数据分析师角色。未指定角色时使用普通用户。账号、钉钉身份和角色关系在同一事务中写入。
 更改配置只影响之后自动创建的账号。新账号不会获得系统统一的初始密码。
 
+### AI 调用记录
+
+增强包提供管理员列表端点 `/ai/audit/pager/{current}/{size}`，按 AI 审计权限筛选全局及默认组织记录，并排除已过保留期的记录。列表支持状态、能力、执行者、关键字和时间范围筛选，只返回摘要；详情沿用上游 `GET /ai/audit/{executionId}`。系统设置里的「AI 服务 → 调用记录」仍是上游占位页，尚未接入列表。审计保留策略由 `AiRetentionCleanup` 管理。
+
 ### 系统 API / API Key
 
 个人中心的 API Key 页由增强包提供后端：`/apikey/generate`、`/apikey/query`、`/apikey/switch`、`/apikey/delete/{id}` 可创建（最多 5 个）、查询、启停和删除当前账号的 API Key。`2.82` 迁移建立 `sys_api_key` 表。
@@ -96,7 +100,7 @@ API Key 具有账户完全权限：accessKey 为 16 字节、accessSecret 为 32
 
 「系统设置 → 系统变量」由增强包提供完整后端：系统管理员可创建文本、数值、日期三类自定义变量。文本变量配置可选值，数值与日期变量配置范围（写入可选值的 `begin/end`）。管理员在用户表单中为成员配置变量取值；文本支持单选与多选，数值/日期为单值。
 
-`2.81` 迁移建立 `sys_variable`、`sys_variable_value`、`sys_variable_user_value` 三张表及菜单入口。内置 `sysParams.userId/userName/userEmail/userPhone/orgName` 由 core 硬编码、前端硬编码展示，不入库。增强包实现 `SysVariablesApi` 全部端点，并在 `InternalUserServer` 与 `InternalRowPermissionsServer.getUserById()` 中装配 `UserFormVO.variables`，使数据集自定义 SQL 的 `${变量ID}` 条件与数据集行权限可读取当前用户的变量值。当前仅有默认组织与系统管理员角色，不区分组织管理员。
+`2.85` 迁移建立 `sys_variable`、`sys_variable_value`、`sys_variable_user_value` 三张表及菜单入口。素材库使用 `2.84`，两个版本都会补齐曾因 `2.81` 冲突而跳过的表和菜单，并重用已存在且归属正确的菜单。内置 `sysParams.userId/userName/userEmail/userPhone/orgName` 由 core 硬编码、前端硬编码展示，不入库。增强包实现 `SysVariablesApi` 全部端点，并在 `InternalUserServer` 与 `InternalRowPermissionsServer.getUserById()` 中装配 `UserFormVO.variables`，使数据集自定义 SQL 的 `${变量ID}` 条件与数据集行权限可读取当前用户的变量值。当前仅有默认组织与系统管理员角色，不区分组织管理员。
 
 ### 外观设置
 

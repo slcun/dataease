@@ -137,6 +137,14 @@ public class InternalMigrationSupport {
         upsertMenu(id, 15L, name, component, path, sort, icon);
     }
 
+    public void recoverSystemMenu(long oldId, long newId, String name, String component, String path,
+                                  int sort, String icon) {
+        CoreMenu old = entityManager.find(CoreMenu.class, oldId);
+        long id = old != null && Objects.equals(old.getName(), name)
+                && Objects.equals(old.getComponent(), component) ? oldId : newId;
+        upsertSystemMenu(id, name, component, path, sort, icon);
+    }
+
     public void upsertMenu(long id, long parent, String name, String component, String path, int sort, String icon) {
         CoreMenu menu = entityManager.find(CoreMenu.class, id);
         if (menu != null) {

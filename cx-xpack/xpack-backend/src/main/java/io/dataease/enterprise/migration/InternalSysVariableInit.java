@@ -19,7 +19,8 @@ public class InternalSysVariableInit implements EnterpriseSqlBlock {
 
     @Override
     public Version getVersion() {
-        return new Version("2.81");
+        // 2.81 曾与素材库重复。使用独立版本补齐已升级实例。
+        return new Version("2.85");
     }
 
     @Override
@@ -31,6 +32,6 @@ public class InternalSysVariableInit implements EnterpriseSqlBlock {
         migrations.createIndex("sys_variable_value", "idx_sys_variable_value_var", "sys_variable_id", false);
         migrations.createIndex("sys_variable_user_value", "idx_sys_variable_user_uid", "user_id", false);
         migrations.createIndex("sys_variable_user_value", "idx_sys_variable_user_var", "variable_id", false);
-        migrations.upsertSystemMenu(9010L, "sys_variable", "menu/setting/variable", "variable", 9, "variable");
+        migrations.recoverSystemMenu(9010L, 9014L, "sys_variable", "menu/setting/variable", "variable", 9, "variable");
     }
 }
