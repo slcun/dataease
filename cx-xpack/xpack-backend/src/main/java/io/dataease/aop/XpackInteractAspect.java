@@ -2,6 +2,10 @@ package io.dataease.aop;
 
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.api.system.vo.SettingItemVO;
+import io.dataease.api.menu.vo.MenuVO;
+import io.dataease.permission.util.V3UserUtil;
+import io.dataease.system.manage.InternalAccessPolicy;
+import io.dataease.system.manage.InternalAccessPolicyServer;
 import io.dataease.license.config.XpackInteract;
 import io.dataease.system.manage.InternalManagementAccess;
 import io.dataease.system.manage.InternalPermissionManage;
@@ -33,6 +37,9 @@ public class XpackInteractAspect {
     @Resource
     private InternalSettings internalSettings;
 
+    @Resource
+    private InternalAccessPolicy accessPolicy;
+
     @Around("@annotation(io.dataease.license.config.XpackInteract) && execution(public * io.dataease..*(..))")
     public Object around(ProceedingJoinPoint point) throws Throwable {
         MethodSignature signature = (MethodSignature) point.getSignature();
@@ -63,7 +70,16 @@ public class XpackInteractAspect {
                     return point.proceed();
                 }
                 args[0] = menus.stream().filter(menu -> !isRootSysSetting(menu)).toList();
-                return point.proceed(args);
+                Object filtered = point.proceed(args);
+                Long uid = V3UserUtil.getUid();
+                if (uid == null || !internalPermissionManage.isActiveUser(uid)
+                        || !(filtered instanceof List<?> routes)) return filtered;
+                var allowed = accessPolicy.menuIds(uid);
+                if (!allowed.contains(0L)) return filtered;
+                return routes.stream().filter(route -> !(route instanceof MenuVO menu)
+                        || menu.getId() == null
+                        || !InternalAccessPolicyServer.PERSONAL_MENUS.contains(menu.getId())
+                        || allowed.contains(menu.getId())).toList();
             }
             case "perSetting": {
                 if ("saveBasic".equals(method.getName()) && point.getArgs().length == 1) {

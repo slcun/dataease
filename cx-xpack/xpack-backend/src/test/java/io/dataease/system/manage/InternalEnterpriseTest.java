@@ -17,12 +17,10 @@ import io.dataease.i18n.Translator;
 import io.dataease.license.config.XpackInteract;
 import io.dataease.login.InternalMfaService;
 import io.dataease.permission.util.V3UserUtil;
-import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.entity.SysRole;
 import io.dataease.system.dao.auto.entity.SysUser;
 import io.dataease.system.dao.auto.entity.SysUserRole;
 import io.dataease.system.dao.auto.mapper.InternalPermissionRepository;
-import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import io.dataease.utils.CommonBeanFactory;
@@ -52,9 +50,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -205,11 +205,10 @@ class InternalEnterpriseTest {
 
     @Test
     void resourceCheckDeniesWhenNoGrantConfigured() {
-        var manage = new InternalPermissionManage();
-        var grants = mock(SysResourcePermissionRepository.class);
-        ReflectionTestUtils.setField(manage, "permissionRepository", grants);
-        when(grants.findByResourceIdAndResourceType(100L, BusiResourceEnum.DATASET.getFlag()))
-                .thenReturn(List.of());
+        var manage = spy(new InternalPermissionManage());
+        doReturn(true).when(manage).isActiveUser(42L);
+        ReflectionTestUtils.setField(manage, "policy", mock(InternalAccessPolicy.class));
+        ReflectionTestUtils.setField(manage, "userRoleRepository", mock(SysUserRoleRepository.class));
         try (var users = mockStatic(V3UserUtil.class)) {
             users.when(V3UserUtil::getUid).thenReturn(42L);
             assertFalse(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));
@@ -218,15 +217,16 @@ class InternalEnterpriseTest {
 
     @Test
     void resourceCheckAllowsGrantedRoleAndBuiltInAdmin() {
-        var manage = new InternalPermissionManage();
-        var grants = mock(SysResourcePermissionRepository.class);
+        var manage = spy(new InternalPermissionManage());
+        var policy = mock(InternalAccessPolicy.class);
         var memberships = mock(SysUserRoleRepository.class);
-        ReflectionTestUtils.setField(manage, "permissionRepository", grants);
+        doReturn(true).when(manage).isActiveUser(42L);
+        doReturn(true).when(manage).isActiveUser(1L);
+        doReturn(true).when(manage).isActiveUser(43L);
+        ReflectionTestUtils.setField(manage, "policy", policy);
         ReflectionTestUtils.setField(manage, "userRoleRepository", memberships);
-        var grant = new SysResourcePermission();
-        grant.setRoleId(7L);
-        when(grants.findByResourceIdAndResourceType(100L, BusiResourceEnum.DATASET.getFlag()))
-                .thenReturn(List.of(grant));
+        when(policy.rights(42L, java.util.Set.of(7L), BusiResourceEnum.DATASET, 100L))
+                .thenReturn(InternalAccessPolicy.bit(AuthEnum.READ));
         var membership = new SysUserRole();
         membership.setRoleId(7L);
         when(memberships.findByUserId(42L)).thenReturn(List.of(membership));
@@ -245,7 +245,6 @@ class InternalEnterpriseTest {
     @Test
     void resourceCheckDeniesMissingIdentityOrIncompleteRequest() {
         var manage = new InternalPermissionManage();
-        ReflectionTestUtils.setField(manage, "permissionRepository", mock(SysResourcePermissionRepository.class));
         try (var users = mockStatic(V3UserUtil.class)) {
             users.when(V3UserUtil::getUid).thenReturn(null);
             assertFalse(manage.check(new BusiPerCheckDTO(100L, BusiResourceEnum.DATASET, AuthEnum.READ)));

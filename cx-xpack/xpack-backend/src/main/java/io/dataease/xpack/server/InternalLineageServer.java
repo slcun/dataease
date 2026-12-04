@@ -1,10 +1,11 @@
 package io.dataease.xpack.server;
 
 import io.dataease.constant.BusiResourceEnum;
+import io.dataease.constant.AuthEnum;
+import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.exception.DEException;
 import io.dataease.exception.ErrorCategory;
 import io.dataease.permission.util.V3UserUtil;
-import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import io.dataease.system.manage.InternalPermissionManage;
 import io.dataease.utils.ServletUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,8 +19,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/relation")
@@ -47,13 +46,9 @@ public class InternalLineageServer {
 
     private final JdbcTemplate jdbc;
     private final InternalPermissionManage permissions;
-    private final SysUserRoleRepository userRoles;
-
-    public InternalLineageServer(JdbcTemplate jdbc, InternalPermissionManage permissions,
-                                 SysUserRoleRepository userRoles) {
+    public InternalLineageServer(JdbcTemplate jdbc, InternalPermissionManage permissions) {
         this.jdbc = jdbc;
         this.permissions = permissions;
-        this.userRoles = userRoles;
     }
 
     @PostMapping("/datasource/{id}")
@@ -113,22 +108,21 @@ public class InternalLineageServer {
         if (!permissions.isActiveUser(uid) || V3UserUtil.getLink() != null || ServletUtils.isEmbeddedRequest()) {
             throw denied();
         }
-        if (uid == 1L || permissions.isDatasetAdministrator(uid)) return new Access(true, Set.of());
-        var roleIds = userRoles.findByUserId(uid).stream().map(role -> role.getRoleId()).distinct().toList();
-        if (roleIds.isEmpty()) return new Access(false, Set.of());
-        String params = String.join(",", java.util.Collections.nCopies(roleIds.size(), "?"));
-        Set<Grant> allowed = jdbc.query("select resource_id, resource_type from sys_resource_permission where role_id in (" + params + ")",
-                (rs, row) -> new Grant(rs.getLong(1), rs.getInt(2)), roleIds.toArray()).stream().collect(Collectors.toSet());
-        return new Access(false, allowed);
+        return new Access(uid, uid == 1L || permissions.isDatasetAdministrator(uid));
     }
 
     private DEException denied() {
         return DEException.of(ErrorCategory.FORBIDDEN, "i18n_error_forbidden");
     }
 
-    private record Grant(Long id, int type) { }
+    private final class Access {
+        private final Long uid;
+        private final boolean administrator;
+        private Access(Long uid, boolean administrator) {
+            this.uid = uid;
+            this.administrator = administrator;
+        }
 
-    private record Access(boolean administrator, Set<Grant> grants) {
         boolean canRead(Long id, String kind) {
             var type = switch (kind) {
                 case "datasource" -> BusiResourceEnum.DATASOURCE;
@@ -137,7 +131,7 @@ public class InternalLineageServer {
                 case "dataV" -> BusiResourceEnum.SCREEN;
                 default -> throw new IllegalArgumentException("Unsupported lineage resource");
             };
-            return administrator || grants.contains(new Grant(id, type.getFlag()));
+            return administrator || permissions.checkUser(uid, new BusiPerCheckDTO(id, type, AuthEnum.READ));
         }
     }
 

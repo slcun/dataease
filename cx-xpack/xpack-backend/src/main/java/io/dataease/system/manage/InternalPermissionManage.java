@@ -2,26 +2,21 @@ package io.dataease.system.manage;
 
 import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.constant.AuthEnum;
+import io.dataease.constant.BusiResourceEnum;
 import io.dataease.permission.util.V3UserUtil;
-import io.dataease.system.dao.auto.entity.SysResourcePermission;
 import io.dataease.system.dao.auto.entity.SysUserRole;
-import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRepository;
 import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
 import jakarta.annotation.Resource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** 最小资源可见性判定：默认拒绝，仅显式授予的角色可访问。core 通过反射按 bean 名调用。 */
+/** CX 资源权限判定。合并个人、角色和文件夹授权，保留旧版角色查看权限。 */
 @Component
 public class InternalPermissionManage {
-
-    @Resource
-    private SysResourcePermissionRepository permissionRepository;
 
     @Resource
     private SysUserRoleRepository userRoleRepository;
@@ -30,6 +25,8 @@ public class InternalPermissionManage {
     private SysUserRepository userRepository;
     @Resource
     private InternalAiAuthorization internalAiAuthorization;
+    @Resource
+    private InternalAccessPolicy policy;
     @Value("${dataease.internal.dataset-permissions-enabled:true}")
     private boolean internalDatasetPermissionsEnabled;
 
@@ -56,23 +53,27 @@ public class InternalPermissionManage {
             return false;
         }
         Long uid = V3UserUtil.getUid();
+        return V3UserUtil.getLink() == null && checkUser(uid, dto);
+    }
+
+    public boolean checkUser(Long uid, BusiPerCheckDTO dto) {
+        if (dto == null || dto.getId() == null || dto.getBusiEnum() == null || dto.getAuthEnum() == null) return false;
         if (!isActiveUser(uid)) {
             return false;
         }
         if (uid == 1L) {
             return true;
         }
-        // The internal grant table records visibility only.
-        if (dto.getAuthEnum() != AuthEnum.READ) {
-            return false;
-        }
-        List<SysResourcePermission> grants = permissionRepository
-                .findByResourceIdAndResourceType(dto.getId(), dto.getBusiEnum().getFlag());
-        if (grants.isEmpty()) {
-            return false;
-        }
         Set<Long> roleIds = userRoleRepository.findByUserId(uid).stream()
                 .map(SysUserRole::getRoleId).collect(Collectors.toSet());
-        return grants.stream().anyMatch(grant -> roleIds.contains(grant.getRoleId()));
+        int rights = policy.rights(uid, roleIds, dto.getBusiEnum(), dto.getId());
+        return (rights & InternalAccessPolicy.bit(dto.getAuthEnum())) != 0;
+    }
+
+    public boolean canManageFolder(BusiResourceEnum type, Long id) {
+        return Set.of(BusiResourceEnum.PANEL, BusiResourceEnum.SCREEN, BusiResourceEnum.DATASET,
+                BusiResourceEnum.DATASOURCE).contains(type)
+                && policy.isFolder(type, id)
+                && check(new BusiPerCheckDTO(id, type, AuthEnum.MANAGE));
     }
 }

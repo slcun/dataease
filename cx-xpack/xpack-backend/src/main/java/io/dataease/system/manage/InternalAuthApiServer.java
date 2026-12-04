@@ -110,6 +110,10 @@ public class InternalAuthApiServer implements InteractiveAuthApi {
         if (uid == BUILTIN_ADMIN_ID) {
             return new PermissionValVO(FULL_WEIGHT, 0);
         }
+        var types = List.of(BusiResourceEnum.PANEL, BusiResourceEnum.SCREEN, BusiResourceEnum.SPREADSHEET);
+        if (types.stream().anyMatch(type -> permissions.check(new BusiPerCheckDTO(id, type, AuthEnum.MANAGE)))) {
+            return new PermissionValVO(AuthEnum.MANAGE.getWeight(), 0);
+        }
         boolean readable = java.util.stream.Stream.of(BusiResourceEnum.PANEL, BusiResourceEnum.SCREEN,
                         BusiResourceEnum.SPREADSHEET)
                 .anyMatch(type -> permissions.check(new BusiPerCheckDTO(id, type, AuthEnum.READ)));
@@ -118,17 +122,14 @@ public class InternalAuthApiServer implements InteractiveAuthApi {
 
     @Override
     public void checkWriteDestination(BusiPerCheckDTO request) {
-        // 接管 RootFolderCreateAccessAspect 让行后的根目录校验。
-        // 原切面逻辑：非内部模式/非 DATASET 由上游处理；DATASET 且内部模式开启时仅管理员放行。
-        if (request == null || !permissions.usesInternalDatasetPermissions()
-                || request.getBusiEnum() != BusiResourceEnum.DATASET) {
-            return;
-        }
+        if (request == null || request.getBusiEnum() == null || request.getId() == null) throw denied();
+        if (request.getBusiEnum() == BusiResourceEnum.DATASET && !permissions.usesInternalDatasetPermissions()) return;
         Long uid = V3UserUtil.getUid();
-        if (uid == null || V3UserUtil.getLink() != null) {
+        if (uid == null || V3UserUtil.getLink() != null || V3UserUtil.getProxy().isProxy()) {
             throw denied();
         }
-        if (V3UserUtil.getProxy().isProxy() || !permissions.isDatasetAdministrator(uid)) {
+        if (permissions.isDatasetAdministrator(uid)) return;
+        if (!permissions.canManageFolder(request.getBusiEnum(), request.getId())) {
             throw denied();
         }
     }
@@ -147,12 +148,7 @@ public class InternalAuthApiServer implements InteractiveAuthApi {
         if (isInternalAdmin(uid)) {
             return;
         }
-        Set<Long> roleIds = userRoleRepository.findByUserId(uid).stream()
-                .map(SysUserRole::getRoleId).collect(Collectors.toSet());
-        List<SysResourcePermission> grants = permissionRepository
-                .findByResourceIdAndResourceType(checkDTO.getId(), checkDTO.getBusiEnum().getFlag());
-        boolean allowed = grants.stream().anyMatch(grant -> roleIds.contains(grant.getRoleId()));
-        if (!allowed) {
+        if (!permissions.checkUser(uid, checkDTO)) {
             throw denied();
         }
     }

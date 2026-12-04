@@ -2,13 +2,13 @@ package io.dataease.xpack.server;
 
 import io.dataease.api.visualization.request.DataVisualizationBaseRequest;
 import io.dataease.constant.BusiResourceEnum;
+import io.dataease.constant.AuthEnum;
+import io.dataease.api.permissions.auth.dto.BusiPerCheckDTO;
 import io.dataease.constant.CommonConstants;
 import io.dataease.exception.DEException;
 import io.dataease.exception.ErrorCategory;
 import io.dataease.extensions.view.dto.ChartViewDTO;
-import io.dataease.system.dao.auto.entity.SysUserRole;
-import io.dataease.system.dao.auto.mapper.SysResourcePermissionRepository;
-import io.dataease.system.dao.auto.mapper.SysUserRoleRepository;
+import io.dataease.system.manage.InternalPermissionManage;
 import io.dataease.utils.ServletUtils;
 import io.dataease.visualization.dao.auto.mapper.EnterpriseVisualizationRepository;
 import org.aspectj.lang.annotation.Aspect;
@@ -17,21 +17,18 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.Objects;
-import java.util.stream.Collectors;
 
 @Aspect
 @Component
 public class EmbeddedPanelAccess {
     private final EnterpriseVisualizationRepository visualizations;
-    private final SysUserRoleRepository roles;
-    private final SysResourcePermissionRepository grants;
+    private final InternalPermissionManage permissions;
     private final JdbcTemplate jdbc;
 
-    public EmbeddedPanelAccess(EnterpriseVisualizationRepository visualizations, SysUserRoleRepository roles,
-                               SysResourcePermissionRepository grants, JdbcTemplate jdbc) {
+    public EmbeddedPanelAccess(EnterpriseVisualizationRepository visualizations,
+                               InternalPermissionManage permissions, JdbcTemplate jdbc) {
         this.visualizations = visualizations;
-        this.roles = roles;
-        this.grants = grants;
+        this.permissions = permissions;
         this.jdbc = jdbc;
     }
 
@@ -75,9 +72,7 @@ public class EmbeddedPanelAccess {
     }
 
     private boolean canRead(Long uid, Long resource, BusiResourceEnum type) {
-        var roleIds = roles.findByUserId(uid).stream().map(SysUserRole::getRoleId).collect(Collectors.toSet());
-        return grants.findByResourceIdAndResourceType(resource, type.getFlag()).stream()
-                .anyMatch(grant -> roleIds.contains(grant.getRoleId()));
+        return uid != null && uid != 1L && permissions.checkUser(uid, new BusiPerCheckDTO(resource, type, AuthEnum.READ));
     }
 
     private Scope scope() {
