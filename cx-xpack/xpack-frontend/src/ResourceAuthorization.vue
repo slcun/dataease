@@ -2,12 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus-secondary'
 import request from '@/config/axios'
-import { useRoute } from 'vue-router'
 
 interface Subject { kind: string; id: string; name: string }
 interface Resource { id: string; parentId: string | null; name: string; folder: boolean }
 interface Grant { subjectKind: string; subjectId: string; rights: number }
-interface MenuOption { id: string; name: string }
 
 const endpoint = '/internal/access-policy'
 const types = [
@@ -27,18 +25,12 @@ const options = [
   { value: 512, label: '转授权', types: ['PANEL', 'SCREEN', 'DATASET', 'DATASOURCE', 'SPREADSHEET'] }
 ]
 const visibleOptions = computed(() => options.filter(item => item.types.includes(type.value)))
-const route = useRoute()
-const roleMenus = computed(() => route.path.endsWith('/role-menu-permissions'))
-const section = computed(() => roleMenus.value ? 'menu' : 'resource')
 const type = ref('PANEL')
 const subjects = ref<Subject[]>([])
 const resources = ref<Resource[]>([])
 const subjectKey = ref('')
 const resourceId = ref('')
 const rights = ref<number[]>([])
-const menuOptions = ref<MenuOption[]>([])
-const menus = ref<string[]>([])
-const menuReadOnly = ref(false)
 const busy = ref(false)
 const ready = ref(false)
 let revision = 0
@@ -73,32 +65,19 @@ const loadSelection = async () => {
   const current = ++revision
   ready.value = false
   rights.value = []
-  menus.value = []
-  menuOptions.value = []
   const target = subject.value
   busy.value = false
-  if (!target) return
-  if (section.value === 'menu' ? !target.id : !resourceId.value) return
+  if (!target || !resourceId.value) return
   busy.value = true
   try {
-    if (section.value === 'menu') {
-      const url = target.kind === 'role'
-        ? endpoint + '/role-menus/' + target.id : endpoint + '/menus/' + target.id
-      const response = await request.get({ url })
-      if (current !== revision) return
-      menuOptions.value = response.data.options
-      menus.value = response.data.selected
-      menuReadOnly.value = response.data.readOnly
-    } else {
-      const response = await request.get({
-        url: endpoint + '/resource/' + type.value + '/' + resourceId.value
-      })
-      if (current !== revision) return
-      const mask = (response.data as Grant[])
-        .filter(item => item.subjectKind === target.kind && item.subjectId === target.id)
-        .reduce((value, item) => value | item.rights, 0)
-      rights.value = visibleOptions.value.filter(item => (mask & item.value) !== 0).map(item => item.value)
-    }
+    const response = await request.get({
+      url: endpoint + '/resource/' + type.value + '/' + resourceId.value
+    })
+    if (current !== revision) return
+    const mask = (response.data as Grant[])
+      .filter(item => item.subjectKind === target.kind && item.subjectId === target.id)
+      .reduce((value, item) => value | item.rights, 0)
+    rights.value = visibleOptions.value.filter(item => (mask & item.value) !== 0).map(item => item.value)
     ready.value = true
   } finally {
     if (current === revision) busy.value = false
@@ -108,25 +87,19 @@ const loadSelection = async () => {
 const save = async () => {
   const target = subject.value
   const current = revision
-  if (!target || busy.value || !ready.value || (roleMenus.value && menuReadOnly.value)) return
+  if (!target || busy.value || !ready.value) return
   busy.value = true
   try {
-    if (section.value === 'menu') {
-      const url = target.kind === 'role'
-        ? endpoint + '/role-menus/' + target.id : endpoint + '/menus/' + target.id
-      await request.post({ url, data: menus.value })
-    } else {
-      await request.post({
-        url: endpoint + '/resource/' + type.value + '/' + resourceId.value,
-        data: {
-          subjectKind: target.kind,
-          subjectId: target.id,
-          rights: visibleOptions.value
-            .filter(item => rights.value.includes(item.value))
-            .reduce((value, item) => value | item, 0)
-        }
-      })
-    }
+    await request.post({
+      url: endpoint + '/resource/' + type.value + '/' + resourceId.value,
+      data: {
+        subjectKind: target.kind,
+        subjectId: target.id,
+        rights: visibleOptions.value
+          .filter(item => rights.value.includes(item.value))
+          .reduce((value, item) => value | item, 0)
+      }
+    })
     ElMessage.success('保存成功')
   } finally {
     if (current === revision) busy.value = false
@@ -134,20 +107,20 @@ const save = async () => {
 }
 
 watch(type, loadResources)
-watch([subjectKey, resourceId, section], loadSelection)
+watch([subjectKey, resourceId], loadSelection)
 onMounted(async () => {
   const response = await request.get({ url: endpoint + '/subjects' })
-  subjects.value = (response.data as Subject[] || []).filter(item => !roleMenus.value || item.kind === 'role')
-  if (!roleMenus.value) await loadResources()
+  subjects.value = response.data || []
+  await loadResources()
 })
 </script>
 
 <template>
   <section class="resource-auth">
-    <h3>{{ roleMenus ? '角色菜单权限' : '资源转授权' }}</h3>
+    <h3>资源转授权</h3>
     <div class="selectors">
       <label>
-        {{ roleMenus ? '角色' : '用户或角色' }}
+        用户或角色
         <el-select v-model="subjectKey" filterable placeholder="选择授权主体" :disabled="busy">
           <el-option
             v-for="item in subjects"
@@ -157,22 +130,20 @@ onMounted(async () => {
           />
         </el-select>
       </label>
-      <template v-if="section === 'resource'">
-        <label>
-          资源类型
-          <el-select v-model="type" :disabled="busy">
-            <el-option v-for="item in types" :key="item.value" v-bind="item" />
-          </el-select>
-        </label>
-        <label>
-          资源
-          <el-select v-model="resourceId" filterable placeholder="选择资源" :disabled="busy">
-            <el-option v-for="item in resourceOptions" :key="item.id" :value="item.id" :label="item.label" />
-          </el-select>
-        </label>
-      </template>
+      <label>
+        资源类型
+        <el-select v-model="type" :disabled="busy">
+          <el-option v-for="item in types" :key="item.value" v-bind="item" />
+        </el-select>
+      </label>
+      <label>
+        资源
+        <el-select v-model="resourceId" filterable placeholder="选择资源" :disabled="busy">
+          <el-option v-for="item in resourceOptions" :key="item.id" :value="item.id" :label="item.label" />
+        </el-select>
+      </label>
     </div>
-    <div v-if="section === 'resource' && subject && resourceId">
+    <div v-if="subject && resourceId">
       <p>这里只显示当前主体对此资源的直接授权。文件夹授权由下级资源继承。</p>
       <el-checkbox-group v-model="rights" :disabled="busy">
         <el-checkbox v-for="item in visibleOptions" :key="item.value" :value="item.value">
@@ -180,14 +151,6 @@ onMounted(async () => {
         </el-checkbox>
       </el-checkbox-group>
       <el-button type="primary" :disabled="!ready" :loading="busy" @click="save">保存</el-button>
-    </div>
-    <div v-else-if="section === 'menu' && subject && ready">
-      <el-checkbox-group v-model="menus" :disabled="busy || menuReadOnly">
-        <el-checkbox v-for="item in menuOptions" :key="item.id" :value="item.id">
-          {{ item.name }}
-        </el-checkbox>
-      </el-checkbox-group>
-      <el-button type="primary" :disabled="menuReadOnly" :loading="busy" @click="save">保存</el-button>
     </div>
   </section>
 </template>
